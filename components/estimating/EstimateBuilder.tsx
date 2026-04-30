@@ -242,6 +242,15 @@ type GuardrailWarning = {
   message: string;
 };
 
+type ProjectQaStatus = "Ready" | "Needs Review" | "High Risk";
+
+type ProjectQaSummary = {
+  status: ProjectQaStatus;
+  missingCoreCosts: string[];
+  checkedRiskItems: string[];
+  proposalReminders: string[];
+};
+
 type BidType = "Hard Bid" | "Negotiated" | "Design-Build" | "Budget / ROM";
 type BidCompetitiveness =
   | "Must Win"
@@ -952,6 +961,72 @@ function getAssemblyGuardrails(
   return warnings;
 }
 
+function getProjectQaSummary(
+  estimate: Estimate,
+  estimateTotals: ReturnType<typeof calculateEstimateTotals>,
+  assemblies: Assembly[],
+  totalConcreteCy: number,
+  projectPumpCovered: boolean,
+): ProjectQaSummary {
+  const missingCoreCosts: string[] = [];
+  const checkedRiskItems = estimate.riskFlags
+    .filter((flag) => flag.checked && isProjectQaRiskFlag(flag.label))
+    .map((flag) => flag.label);
+  const hasAssemblyPumpCost = assemblies.some(
+    (assembly) => assembly.calculatedTotals.pumpTruckCost > 0,
+  );
+
+  if (estimateTotals.labor <= 0) {
+    missingCoreCosts.push("No labor cost carried");
+  }
+
+  if (estimateTotals.concreteMaterial <= 0) {
+    missingCoreCosts.push("No concrete material cost carried");
+  }
+
+  if (estimateTotals.rebarMaterial <= 0) {
+    missingCoreCosts.push("No rebar cost carried");
+  }
+
+  if (estimateTotals.accessories <= 0) {
+    missingCoreCosts.push("No accessories carried");
+  }
+
+  if (totalConcreteCy > 50 && !projectPumpCovered && !hasAssemblyPumpCost) {
+    missingCoreCosts.push("No pump cost carried where CY is significant");
+  }
+
+  const proposalReminders = [
+    ...checkedRiskItems.map(
+      (risk) => `Add exclusion/qualification for ${risk.toLowerCase()}`,
+    ),
+    "Verify scope drawings/specs",
+    "Verify tax included/excluded",
+    "Verify pump allowance",
+    "Verify testing/inspection excluded",
+  ];
+  const status: ProjectQaStatus =
+    checkedRiskItems.length >= 3 ||
+    missingCoreCosts.some((item) => /labor|concrete material|pump/i.test(item))
+      ? "High Risk"
+      : checkedRiskItems.length > 0 || missingCoreCosts.length > 0
+        ? "Needs Review"
+        : "Ready";
+
+  return {
+    status,
+    missingCoreCosts,
+    checkedRiskItems,
+    proposalReminders: Array.from(new Set(proposalReminders)),
+  };
+}
+
+function isProjectQaRiskFlag(label: string) {
+  return /\b(unsuitable soils|undercut|rock excavation|dewatering|winter conditions|multiple mobilizations)\b/i.test(
+    label,
+  );
+}
+
 function profitPercentForGrossMargin(
   grossMarginPercent: number,
   overheadPercent: number,
@@ -1354,6 +1429,23 @@ export function EstimateBuilder() {
     lowPriceThresholds.perSf,
     pricePerCy,
   ]);
+  const projectQaSummary = useMemo(
+    () =>
+      getProjectQaSummary(
+        estimate,
+        estimateTotals,
+        assembliesWithTotals,
+        totalConcreteCy,
+        projectPumpCovered,
+      ),
+    [
+      assembliesWithTotals,
+      estimate,
+      estimateTotals,
+      projectPumpCovered,
+      totalConcreteCy,
+    ],
+  );
   const selectedBidGuidance = bidMarginGuidance[bidType];
   const historicalBidPerformance = useMemo(
     () => getHistoricalBidPerformance(calibrationRecords, bidType),
@@ -2034,13 +2126,21 @@ export function EstimateBuilder() {
             or subcontracted turnkey while keeping material, pump, tax, and markup visible.
           </p>
         </div>
-        <button
-          className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
-          type="button"
-          onClick={() => setShowProposal(true)}
-        >
-          Generate Proposal
-        </button>
+        <div className="space-y-2">
+          {projectQaSummary.status !== "Ready" ? (
+            <p className="max-w-xs rounded-md border border-amber-200 bg-amber-50 p-2 text-xs font-semibold text-amber-800">
+              QA status is {projectQaSummary.status}. Proposal can still be
+              generated, but review flagged scope and risk items first.
+            </p>
+          ) : null}
+          <button
+            className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+            type="button"
+            onClick={() => setShowProposal(true)}
+          >
+            Generate Proposal
+          </button>
+        </div>
       </section>
 
       {pendingTakeoffImport ? (
@@ -2772,6 +2872,73 @@ export function EstimateBuilder() {
               </ul>
             </div>
           ) : null}
+          <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-semibold text-concrete-900">
+                  Project Review / QA
+                </p>
+                <p className="mt-1 text-xs text-concrete-500">
+                  Advisory checklist before proposal review.
+                </p>
+              </div>
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  projectQaSummary.status === "Ready"
+                    ? "bg-emerald-100 text-emerald-800"
+                    : projectQaSummary.status === "Needs Review"
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-red-100 text-red-800"
+                }`}
+              >
+                {projectQaSummary.status}
+              </span>
+            </div>
+            <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <div className="rounded-md bg-white p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                  Missing core costs
+                </p>
+                {projectQaSummary.missingCoreCosts.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-sm font-medium text-amber-800">
+                    {projectQaSummary.missingCoreCosts.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-sm font-medium text-emerald-700">
+                    No core cost gaps flagged
+                  </p>
+                )}
+              </div>
+              <div className="rounded-md bg-white p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                  Risk items checked
+                </p>
+                {projectQaSummary.checkedRiskItems.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-sm font-medium text-amber-800">
+                    {projectQaSummary.checkedRiskItems.map((item) => (
+                      <li key={item}>{item}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-2 text-sm font-medium text-emerald-700">
+                    No major risk items checked
+                  </p>
+                )}
+              </div>
+              <div className="rounded-md bg-white p-3">
+                <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                  Proposal reminders
+                </p>
+                <ul className="mt-2 space-y-1 text-sm font-medium text-concrete-700">
+                  {projectQaSummary.proposalReminders.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            </div>
+          </div>
         </div>
 
         <RiskChecklist

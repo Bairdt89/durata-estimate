@@ -1,5 +1,6 @@
 "use client";
 
+import { useState } from "react";
 import { calculateAssemblyTotals } from "@/lib/calculations/estimate";
 import { buildDurataTerms } from "@/lib/proposal/terms";
 import type { Assembly, Estimate, EstimateTotals } from "@/types/estimate";
@@ -14,6 +15,8 @@ type ProposalPreviewProps = {
   totals: EstimateTotals;
   onBack: () => void;
 };
+
+type ExportMode = "gc" | "internal";
 
 const scopeGroups = [
   "General concrete scope",
@@ -207,6 +210,87 @@ function checkedRisk(estimate: Estimate, text: string) {
   );
 }
 
+function checkedRiskLabels(estimate: Estimate) {
+  return estimate.riskFlags
+    .filter((flag) => flag.checked)
+    .map((flag) => flag.label);
+}
+
+function buildInternalReviewWarnings(estimate: Estimate, totals: EstimateTotals) {
+  const warnings = new Set<string>();
+
+  if (totals.labor <= 0) {
+    warnings.add("No labor cost is carried.");
+  }
+
+  if (totals.concreteMaterial <= 0) {
+    warnings.add("No concrete material cost is carried.");
+  }
+
+  if (totals.rebarMaterial <= 0) {
+    warnings.add("No rebar material cost is carried.");
+  }
+
+  if (totals.accessories <= 0) {
+    warnings.add("No accessories cost is carried.");
+  }
+
+  if (
+    estimate.assemblies.some((assembly) => assembly.quantityInputs.concreteCy > 50) &&
+    totals.pumpTrucks <= 0
+  ) {
+    warnings.add("Pump cost may be missing for significant concrete volume.");
+  }
+
+  checkedRiskLabels(estimate).forEach((risk) => {
+    warnings.add(`Risk flag checked: ${risk}.`);
+  });
+
+  return Array.from(warnings);
+}
+
+function buildProjectSpecificQualifications(estimate: Estimate, totals: EstimateTotals) {
+  const qualifications = new Set<string>();
+
+  if (checkedRisk(estimate, "unsuitable soils")) {
+    qualifications.add("Durata is not responsible for unsuitable soils or remediation of unsuitable subgrade unless expressly included by written change order.");
+  }
+
+  if (checkedRisk(estimate, "undercut")) {
+    qualifications.add("Undercut, replacement fill, and related excavation are excluded unless specifically included in this Proposal.");
+  }
+
+  if (checkedRisk(estimate, "rock excavation")) {
+    qualifications.add("Rock excavation, hoe ramming, blasting, and rock disposal are excluded unless expressly included.");
+  }
+
+  if (checkedRisk(estimate, "dewatering")) {
+    qualifications.add("Dewatering, temporary drainage, and groundwater control are excluded unless expressly included.");
+  }
+
+  if (checkedRisk(estimate, "winter")) {
+    qualifications.add("Winter conditions, cold weather protection, heating, blankets, accelerators, and snow/ice removal are excluded unless expressly included.");
+  }
+
+  if (checkedRisk(estimate, "multiple mobilizations")) {
+    qualifications.add("Pricing assumes the mobilizations and work sequence carried in the estimate; additional mobilizations will be treated as extra work.");
+  }
+
+  if (checkedRisk(estimate, "pump trucks")) {
+    qualifications.add(
+      totals.pumpTrucks > 0
+        ? "Pump truck costs are included only to the extent carried in the proposal amount."
+        : "Pump trucks, pump standby, and pump mobilizations are excluded unless added by written change order.",
+    );
+  }
+
+  if (checkedRisk(estimate, "testing")) {
+    qualifications.add("Testing, inspections, special inspections, reports, and third-party inspection fees are excluded unless expressly included.");
+  }
+
+  return Array.from(qualifications);
+}
+
 function buildExclusions(estimate: Estimate, totals: EstimateTotals) {
   const exclusions = new Set<string>();
   const hasTemplate = (id: string) =>
@@ -280,8 +364,14 @@ function buildExclusions(estimate: Estimate, totals: EstimateTotals) {
     exclusions.add("Concrete pump trucks, pump standby, and additional pump mobilizations unless carried in the proposal amount.");
   }
 
+  if (checkedRisk(estimate, "pump trucks")) {
+    exclusions.add("Pump truck costs beyond the amount specifically carried in this Proposal.");
+  }
+
   if (!checkedRisk(estimate, "multiple mobilizations")) {
     exclusions.add("Multiple mobilizations beyond the sequence and pour count carried in this Proposal.");
+  } else {
+    exclusions.add("Additional mobilizations beyond those specifically carried in this Proposal.");
   }
 
   return Array.from(exclusions);
@@ -292,10 +382,41 @@ export function ProposalPreview({
   totals,
   onBack,
 }: ProposalPreviewProps) {
+  const [exportMode, setExportMode] = useState<ExportMode>("gc");
+  const [reviewChecks, setReviewChecks] = useState({
+    contractPriceConfirmed: false,
+    scopeReviewed: false,
+    exclusionsReviewed: false,
+    qualificationsReviewed: false,
+    termsIncluded: false,
+  });
   const scope = buildScope(estimate.assemblies);
   const inclusions = buildInclusions(estimate, totals);
+  const projectSpecificQualifications = buildProjectSpecificQualifications(
+    estimate,
+    totals,
+  );
   const exclusions = buildExclusions(estimate, totals);
   const terms = buildDurataTerms(estimate);
+  const checkedRisks = checkedRiskLabels(estimate);
+  const internalReviewWarnings = buildInternalReviewWarnings(estimate, totals);
+  const showInternalReview = exportMode === "internal";
+  const checklistItems = [
+    {
+      key: "contractPriceConfirmed" as const,
+      label: "Contract price confirmed",
+    },
+    { key: "scopeReviewed" as const, label: "Scope reviewed" },
+    { key: "exclusionsReviewed" as const, label: "Exclusions reviewed" },
+    {
+      key: "qualificationsReviewed" as const,
+      label: "Project-specific qualifications reviewed",
+    },
+    {
+      key: "termsIncluded" as const,
+      label: "Terms and conditions included",
+    },
+  ];
   const basisRows = [
     estimate.drawingDate
       ? { label: "Drawing date", value: estimate.drawingDate }
@@ -317,21 +438,81 @@ export function ProposalPreview({
 
   return (
     <main className="proposal-print mx-auto max-w-5xl bg-white px-12 py-10 text-concrete-900 shadow-sm print:shadow-none">
-      <div className="no-print mb-8 flex flex-wrap items-center justify-between gap-3 border-b border-concrete-100 pb-4">
-        <button
-          className="rounded-md border border-concrete-100 px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
-          type="button"
-          onClick={onBack}
-        >
-          Back to estimate
-        </button>
-        <button
-          className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
-          type="button"
-          onClick={() => window.print()}
-        >
-          Print / Export to PDF
-        </button>
+      <div className="no-print mb-8 space-y-4 border-b border-concrete-100 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            className="rounded-md border border-concrete-100 px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+            type="button"
+            onClick={onBack}
+          >
+            Back to estimate
+          </button>
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={`rounded-md px-4 py-2 text-sm font-semibold ${
+                exportMode === "gc"
+                  ? "bg-durata-green text-white"
+                  : "border border-concrete-100 text-concrete-900 hover:bg-concrete-50"
+              }`}
+              type="button"
+              onClick={() => setExportMode("gc")}
+            >
+              GC Proposal PDF
+            </button>
+            <button
+              className={`rounded-md px-4 py-2 text-sm font-semibold ${
+                exportMode === "internal"
+                  ? "bg-concrete-900 text-white"
+                  : "border border-concrete-100 text-concrete-900 hover:bg-concrete-50"
+              }`}
+              type="button"
+              onClick={() => setExportMode("internal")}
+            >
+              Internal Review PDF
+            </button>
+            <button
+              className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+              type="button"
+              onClick={() => window.print()}
+            >
+              Print / Export to PDF
+            </button>
+          </div>
+        </div>
+        <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+          <p className="text-sm font-semibold text-concrete-900">
+            Proposal Review Checklist Before Export
+          </p>
+          <div className="mt-3 grid gap-2 md:grid-cols-2">
+            {checklistItems.map((item) => (
+              <label
+                key={item.key}
+                className="flex items-center gap-2 text-sm font-medium text-concrete-700"
+              >
+                <input
+                  checked={reviewChecks[item.key]}
+                  type="checkbox"
+                  onChange={(event) =>
+                    setReviewChecks((current) => ({
+                      ...current,
+                      [item.key]: event.target.checked,
+                    }))
+                  }
+                />
+                {item.label}
+              </label>
+            ))}
+            <label className="flex items-center gap-2 text-sm font-medium text-concrete-700">
+              <input checked={exportMode === "gc"} readOnly type="checkbox" />
+              No internal cost breakdown shown
+            </label>
+          </div>
+          <p className="mt-3 text-xs text-concrete-500">
+            GC Proposal PDF hides labor, material, equipment, markup, margin,
+            and internal estimate notes. Internal Review PDF may show internal
+            review detail.
+          </p>
+        </div>
       </div>
 
       <header className="proposal-block border-b-2 border-concrete-900 pb-8">
@@ -405,7 +586,7 @@ export function ProposalPreview({
             unless issued by written revision or attached exhibit.
           </p>
         </div>
-        {estimate.showDetailedCostBreakdown ? (
+        {showInternalReview ? (
           <div className="mt-5 grid gap-4 rounded-lg border border-concrete-100 p-5 sm:grid-cols-2 lg:grid-cols-4">
             <ProposalAmount label="Concrete material" value={totals.concreteMaterial} />
             <ProposalAmount label="Rebar material" value={totals.rebarMaterial} />
@@ -418,6 +599,7 @@ export function ProposalPreview({
             <ProposalAmount label="Sales tax" value={totals.tax} />
             <ProposalAmount label="Overhead" value={totals.overhead} />
             <ProposalAmount label="Profit" value={totals.profit} />
+            <ProposalAmount label="Gross margin" value={totals.grossMarginPercent} suffix="%" />
           </div>
         ) : null}
       </ProposalSection>
@@ -451,7 +633,22 @@ export function ProposalPreview({
         </ProposalSection>
       ) : null}
 
-      <ProposalSection number="5" title="Exclusions and Qualifications">
+      <ProposalSection number="5" title="Project-Specific Qualifications">
+        {projectSpecificQualifications.length > 0 ? (
+          <ul className="list-disc space-y-2 pl-5 text-sm leading-7">
+            {projectSpecificQualifications.map((qualification) => (
+              <li key={qualification}>{qualification}</li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm leading-7 text-concrete-500">
+            No project-specific risk qualifications were generated from the
+            estimator checklist. Review the estimate QA panel before issuing.
+          </p>
+        )}
+      </ProposalSection>
+
+      <ProposalSection number="6" title="Exclusions and Qualifications">
         <p className="mb-3 text-sm leading-7 text-concrete-500">
           The following items are excluded unless expressly included in the scope
           above. Exclusions and qualifications are part of this Proposal.
@@ -470,7 +667,7 @@ export function ProposalPreview({
         </ul>
       </ProposalSection>
 
-      <ProposalSection number="6" title="Schedule Assumptions">
+      <ProposalSection number="7" title="Schedule Assumptions">
         <ul className="list-disc space-y-2 pl-5 text-sm leading-7">
           <li>Continuous work sequence is assumed once Durata mobilizes.</li>
           <li>Reasonable site access, laydown, staging, and concrete truck access are required.</li>
@@ -479,12 +676,12 @@ export function ProposalPreview({
         </ul>
       </ProposalSection>
 
-      <ProposalSection number="7" title="Terms and Conditions">
+      <ProposalSection number="8" title="Terms and Conditions">
         <div className="space-y-5 text-sm leading-7">
           {terms.map((section, index) => (
             <div key={section.title} className="break-inside-avoid">
               <h3 className="font-semibold text-concrete-900">
-                7.{index + 1} {section.title}
+                8.{index + 1} {section.title}
               </h3>
               <div className="mt-2 space-y-2 text-concrete-500">
                 {section.paragraphs.map((paragraph) => (
@@ -496,8 +693,8 @@ export function ProposalPreview({
         </div>
       </ProposalSection>
 
-      {estimate.showDetailedCostBreakdown ? (
-        <ProposalSection number="8" title="Assembly Cost Detail">
+      {showInternalReview ? (
+        <ProposalSection number="9" title="Assembly Cost Detail">
           <div className="overflow-hidden rounded-lg border border-concrete-100">
             <table className="w-full border-collapse text-left text-sm">
               <thead className="bg-concrete-50">
@@ -525,6 +722,53 @@ export function ProposalPreview({
                 ))}
               </tbody>
             </table>
+          </div>
+        </ProposalSection>
+      ) : null}
+
+      {showInternalReview ? (
+        <ProposalSection number="10" title="Internal Review Notes">
+          <div className="grid gap-4 text-sm leading-7 md:grid-cols-2">
+            <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+              <h3 className="font-semibold text-concrete-900">
+                Risk Flags
+              </h3>
+              {checkedRisks.length > 0 ? (
+                <ul className="mt-2 list-disc space-y-1 pl-5">
+                  {checkedRisks.map((risk) => (
+                    <li key={risk}>{risk}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-concrete-500">No risk flags checked.</p>
+              )}
+            </div>
+            <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+              <h3 className="font-semibold text-concrete-900">
+                QA Warnings
+              </h3>
+              {internalReviewWarnings.length > 0 ? (
+                <ul className="mt-2 list-disc space-y-1 pl-5">
+                  {internalReviewWarnings.map((warning) => (
+                    <li key={warning}>{warning}</li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-2 text-concrete-500">
+                  No internal QA warnings generated.
+                </p>
+              )}
+            </div>
+            {estimate.customQualifications.trim() ? (
+              <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4 md:col-span-2">
+                <h3 className="font-semibold text-concrete-900">
+                  Internal Estimate Notes / Custom Qualifications
+                </h3>
+                <p className="mt-2 whitespace-pre-line text-concrete-500">
+                  {estimate.customQualifications}
+                </p>
+              </div>
+            ) : null}
           </div>
         </ProposalSection>
       ) : null}
@@ -579,13 +823,23 @@ function InfoRow({ label, value }: { label: string; value: string }) {
   );
 }
 
-function ProposalAmount({ label, value }: { label: string; value: number }) {
+function ProposalAmount({
+  label,
+  value,
+  suffix,
+}: {
+  label: string;
+  value: number;
+  suffix?: string;
+}) {
   return (
     <div>
       <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
         {label}
       </p>
-      <p className="mt-1 font-semibold">{money(value)}</p>
+      <p className="mt-1 font-semibold">
+        {suffix ? `${value.toFixed(2)}${suffix}` : money(value)}
+      </p>
     </div>
   );
 }
