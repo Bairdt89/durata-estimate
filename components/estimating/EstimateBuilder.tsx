@@ -1359,7 +1359,9 @@ export function EstimateBuilder() {
     () => getHistoricalBidPerformance(calibrationRecords, bidType),
     [bidType, calibrationRecords],
   );
+  const hasEnoughHistoricalRecords = historicalBidPerformance.count >= 5;
   const hasHistoricalMarginGuidance =
+    hasEnoughHistoricalRecords &&
     historicalBidPerformance.avgMargin !== null &&
     historicalBidPerformance.minMargin !== null &&
     historicalBidPerformance.maxMargin !== null;
@@ -1385,14 +1387,10 @@ export function EstimateBuilder() {
     !hasHistoricalMarginGuidance
       ? ""
       : estimateTotals.grossMarginPercent > effectiveBidGuidance.max
-        ? "Above your range - verify competitiveness"
+        ? "Above your historical range - verify competitiveness"
         : estimateTotals.grossMarginPercent < effectiveBidGuidance.min
-          ? "Below your range - verify scope and risk coverage"
-          : estimateTotals.grossMarginPercent > effectiveBidGuidance.midpoint
-            ? "Above your historical average - verify competitiveness"
-            : estimateTotals.grossMarginPercent < effectiveBidGuidance.midpoint
-              ? "Below your historical average - verify scope and risk coverage"
-              : "Matches your historical average";
+          ? "Below your historical range - verify scope/risk coverage"
+          : "Within historical range";
   const recommendedBidRange = {
     low: bidAmountForGrossMargin(
       estimateTotals.totalCost,
@@ -2515,12 +2513,19 @@ export function EstimateBuilder() {
             label="Base midpoint"
             value={`${selectedBidGuidance.midpoint}%`}
           />
+          {historicalBidPerformance.count > 0 && !hasEnoughHistoricalRecords ? (
+            <div className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm font-semibold text-amber-800 md:col-span-4">
+              Limited historical data. Using starter Durata margin ranges.
+            </div>
+          ) : null}
         </div>
         <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-concrete-900">
-                Based on your past jobs
+                {hasEnoughHistoricalRecords
+                  ? "Historical Performance Based on Your Jobs"
+                  : "Reference Records"}
               </p>
               <p className="mt-1 text-xs font-medium text-concrete-600">
                 {historicalBidPerformance.count > 0
