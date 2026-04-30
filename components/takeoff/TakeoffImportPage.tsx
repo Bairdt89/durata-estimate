@@ -30,6 +30,7 @@ type ValidatedRow = {
   id: string;
   itemName: string;
   assemblyType: string;
+  assemblyTypeSource: "" | "auto" | "mapped" | "manual";
   quantity: number;
   unit: string;
   areaSf: number;
@@ -39,6 +40,41 @@ type ValidatedRow = {
   notes: string;
   warnings: string[];
 };
+
+type ThicknessInputs = {
+  slabOnGrade: string;
+  wall: string;
+};
+
+type AssemblyGroup = {
+  assemblyType: string;
+  label: string;
+  rows: ValidatedRow[];
+  totalSf: number;
+  totalLf: number;
+  totalCy: number;
+  totalCalculatedCy: number;
+  totalEffectiveCy: number;
+  totalEa: number;
+};
+
+const assemblyTypeOptions = [
+  "slab-on-grade",
+  "slab-on-deck",
+  "elevated slab",
+  "spread footing",
+  "continuous footing",
+  "pier",
+  "grade beam",
+  "CIP wall",
+  "column",
+  "stair",
+  "sidewalk",
+  "equipment pad",
+  "housekeeping pad",
+  "curb",
+  "other",
+];
 
 const EXCEL_IMPORT_ENABLED = false;
 
@@ -69,23 +105,36 @@ const emptyColumnMap: ColumnMap = {
 };
 
 const knownAssemblyTypes = new Set([
+  ...assemblyTypeOptions,
   "footings",
   "spread footings",
   "continuous footings",
+  "isolated footing",
+  "isolated footings",
+  "strip footing",
+  "strip footings",
+  "wall footing",
+  "wall footings",
   "slab-on-grade",
   "slab on grade",
+  "sog",
+  "slab-on-deck",
+  "slab on deck",
+  "sod",
+  "deck slab",
   "elevated slab",
   "walls",
+  "cip wall",
   "cip walls",
   "columns",
   "stairs",
   "sidewalks",
   "equipment pads",
   "housekeeping pads",
+  "curbs",
 ]);
 
 const allowedFileExtensions = new Set(["csv", "xlsx", "xls"]);
-const PENDING_TAKEOFF_STORAGE_KEY = "durata_pending_takeoff_import";
 
 const sampleCsv = [
   "Item Name,Assembly Type,Quantity,Unit,Area SF,Length LF,Volume CY,Count EA,Notes",
@@ -93,6 +142,25 @@ const sampleCsv = [
   "Continuous Footings,continuous footings,420,LF,,420,38,,Grid lines A-D",
   "Equipment Pads,equipment pads,12,EA,,,6,12,Coordinate anchor bolts",
 ].join("\n");
+
+const assemblyLabels: Record<string, string> = {
+  "slab-on-grade": "Slab-on-Grade",
+  "slab-on-deck": "Slab-on-Deck",
+  "elevated slab": "Elevated Slabs",
+  "spread footing": "Spread Footings",
+  "continuous footing": "Continuous Footings",
+  pier: "Piers",
+  "grade beam": "Grade Beams",
+  "CIP wall": "CIP Walls",
+  column: "Columns",
+  stair: "Stairs",
+  sidewalk: "Sidewalks",
+  "equipment pad": "Equipment Pads",
+  "housekeeping pad": "Housekeeping Pads",
+  curb: "Curbs",
+  other: "Other",
+  unclassified: "Unclassified",
+};
 
 const headerPatterns: Record<Exclude<ColumnKey, "ignore">, RegExp[]> = {
   itemName: [
@@ -311,6 +379,138 @@ function normalizedRowsToCsv(rows: ValidatedRow[]) {
     .join("\n");
 }
 
+function formatQuantity(value: number) {
+  return value.toLocaleString(undefined, {
+    maximumFractionDigits: 2,
+  });
+}
+
+function getAssemblyLabel(assemblyType: string) {
+  return assemblyLabels[assemblyType] ?? assemblyType;
+}
+
+function thicknessValue(value: string) {
+  const thickness = Number(value);
+  return Number.isFinite(thickness) && thickness > 0 ? thickness : 0;
+}
+
+function calculatedCyFromSf(row: ValidatedRow, thicknessInputs?: ThicknessInputs) {
+  if (!thicknessInputs || !row.areaSf || row.volumeCy) {
+    return 0;
+  }
+
+  const thickness =
+    row.assemblyType === "slab-on-grade"
+      ? thicknessValue(thicknessInputs.slabOnGrade)
+      : row.assemblyType === "CIP wall"
+        ? thicknessValue(thicknessInputs.wall)
+        : 0;
+
+  return thickness ? (row.areaSf * thickness) / 324 : 0;
+}
+
+function summarizeRows(rows: ValidatedRow[], thicknessInputs?: ThicknessInputs) {
+  return rows.reduce(
+    (totals, row) => ({
+      totalSf: totals.totalSf + row.areaSf,
+      totalLf: totals.totalLf + row.lengthLf,
+      totalCy: totals.totalCy + row.volumeCy,
+      totalCalculatedCy:
+        totals.totalCalculatedCy + calculatedCyFromSf(row, thicknessInputs),
+      totalEffectiveCy:
+        totals.totalEffectiveCy +
+        (row.volumeCy || calculatedCyFromSf(row, thicknessInputs)),
+      totalEa: totals.totalEa + row.countEa,
+    }),
+    {
+      totalSf: 0,
+      totalLf: 0,
+      totalCy: 0,
+      totalCalculatedCy: 0,
+      totalEffectiveCy: 0,
+      totalEa: 0,
+    },
+  );
+}
+
+function getPrimaryQuantity(row: ValidatedRow, thicknessInputs?: ThicknessInputs) {
+  if (row.areaSf) {
+    const calculatedCy = calculatedCyFromSf(row, thicknessInputs);
+
+    return calculatedCy
+      ? `${formatQuantity(row.areaSf)} SF / ${formatQuantity(calculatedCy)} CY`
+      : `${formatQuantity(row.areaSf)} SF`;
+  }
+  if (row.lengthLf) {
+    return `${formatQuantity(row.lengthLf)} LF`;
+  }
+  if (row.volumeCy) {
+    return `${formatQuantity(row.volumeCy)} CY`;
+  }
+  if (row.countEa) {
+    return `${formatQuantity(row.countEa)} EA`;
+  }
+  if (row.quantity && row.unit) {
+    return `${formatQuantity(row.quantity)} ${row.unit.toUpperCase()}`;
+  }
+
+  return "-";
+}
+
+function getGroupPrimaryTotal(group: AssemblyGroup) {
+  if (group.assemblyType.includes("slab") && group.totalSf) {
+    return group.totalCalculatedCy
+      ? `${formatQuantity(group.totalSf)} SF / ${formatQuantity(group.totalEffectiveCy)} CY`
+      : `${formatQuantity(group.totalSf)} SF / CY not calculated (enter thickness)`;
+  }
+  if (group.assemblyType.includes("footing") && group.totalLf) {
+    return `${formatQuantity(group.totalLf)} LF`;
+  }
+  if (group.assemblyType === "CIP wall") {
+    if (group.totalSf) {
+      return group.totalCalculatedCy
+        ? `${formatQuantity(group.totalSf)} SF / ${formatQuantity(group.totalEffectiveCy)} CY`
+        : `${formatQuantity(group.totalSf)} SF / CY not calculated (enter thickness)`;
+    }
+    if (group.totalEffectiveCy) {
+      return `${formatQuantity(group.totalEffectiveCy)} CY`;
+    }
+  }
+  if (group.totalEffectiveCy) {
+    return `${formatQuantity(group.totalEffectiveCy)} CY`;
+  }
+  if (group.totalSf) {
+    return `${formatQuantity(group.totalSf)} SF`;
+  }
+  if (group.totalLf) {
+    return `${formatQuantity(group.totalLf)} LF`;
+  }
+  if (group.totalEa) {
+    return `${formatQuantity(group.totalEa)} EA`;
+  }
+
+  return "-";
+}
+
+function groupRowsByAssembly(
+  rows: ValidatedRow[],
+  thicknessInputs?: ThicknessInputs,
+): AssemblyGroup[] {
+  const groups = new Map<string, ValidatedRow[]>();
+
+  rows.forEach((row) => {
+    const assemblyType = row.assemblyType || "unclassified";
+    groups.set(assemblyType, [...(groups.get(assemblyType) ?? []), row]);
+  });
+
+  return Array.from(groups.entries()).map(([assemblyType, groupRows]) => ({
+    assemblyType,
+    label: getAssemblyLabel(assemblyType),
+    rows: groupRows,
+    ...summarizeRows(groupRows, thicknessInputs),
+  }));
+}
+
 function numericValue(value: string) {
   const cleaned = value.replace(/[$,\s]/g, "");
   return Number.isFinite(Number(cleaned)) ? Number(cleaned) : 0;
@@ -321,18 +521,170 @@ function getCell(row: PreviewRow, columnMap: ColumnMap, key: ColumnKey) {
   return header ? row.values[header] ?? "" : "";
 }
 
-function validateRows(rows: PreviewRow[], columnMap: ColumnMap): ValidatedRow[] {
-  const itemCounts = rows.reduce<Record<string, number>>((counts, row) => {
-    const itemName = getCell(row, columnMap, "itemName").trim().toLowerCase();
-    if (itemName) {
-      counts[itemName] = (counts[itemName] ?? 0) + 1;
-    }
-    return counts;
-  }, {});
+function normalizeAssemblyType(value: string) {
+  const normalized = value.trim().toLowerCase();
 
-  return rows.map((row) => {
+  if (!normalized) {
+    return "";
+  }
+  if (
+    normalized.includes("slab on deck") ||
+    normalized.includes("slab-on-deck") ||
+    normalized.includes("deck slab") ||
+    normalized === "sod"
+  ) {
+    return "slab-on-deck";
+  }
+  if (normalized.includes("elevated") && normalized.includes("slab")) {
+    return "elevated slab";
+  }
+  if (
+    normalized.includes("slab on grade") ||
+    normalized.includes("slab-on-grade") ||
+    normalized === "sog" ||
+    normalized.includes("slab")
+  ) {
+    return "slab-on-grade";
+  }
+  if (
+    normalized.includes("spread footing") ||
+    normalized.includes("isolated footing")
+  ) {
+    return "spread footing";
+  }
+  if (
+    normalized.includes("continuous footing") ||
+    normalized.includes("strip footing") ||
+    normalized.includes("wall footing")
+  ) {
+    return "continuous footing";
+  }
+  if (normalized.includes("footing")) {
+    return "continuous footing";
+  }
+  if (normalized.includes("drilled pier") || normalized.includes("pier")) {
+    return "pier";
+  }
+  if (normalized.includes("grade beam")) {
+    return "grade beam";
+  }
+  if (normalized.includes("wall")) {
+    return "CIP wall";
+  }
+  if (normalized.includes("column")) {
+    return "column";
+  }
+  if (normalized.includes("stair")) {
+    return "stair";
+  }
+  if (normalized.includes("sidewalk")) {
+    return "sidewalk";
+  }
+  if (normalized.includes("equipment") && normalized.includes("pad")) {
+    return "equipment pad";
+  }
+  if (normalized.includes("housekeeping") && normalized.includes("pad")) {
+    return "housekeeping pad";
+  }
+  if (normalized.includes("curb")) {
+    return "curb";
+  }
+
+  return value.trim();
+}
+
+function detectAssemblyType(itemName: string) {
+  const normalized = itemName.toLowerCase();
+
+  if (
+    normalized.includes("slab on deck") ||
+    normalized.includes("deck slab") ||
+    normalized.includes("sod")
+  ) {
+    return "slab-on-deck";
+  }
+  if (normalized.includes("elevated slab")) {
+    return "elevated slab";
+  }
+  if (
+    normalized.includes("slab on grade") ||
+    normalized.includes("sog") ||
+    normalized.includes("slab")
+  ) {
+    return "slab-on-grade";
+  }
+  if (
+    normalized.includes("spread footing") ||
+    normalized.includes("isolated footing")
+  ) {
+    return "spread footing";
+  }
+  if (
+    normalized.includes("continuous footing") ||
+    normalized.includes("strip footing") ||
+    normalized.includes("wall footing")
+  ) {
+    return "continuous footing";
+  }
+  if (normalized.includes("footing")) {
+    return "continuous footing";
+  }
+  if (normalized.includes("drilled pier") || normalized.includes("pier")) {
+    return "pier";
+  }
+  if (normalized.includes("grade beam")) {
+    return "grade beam";
+  }
+  if (normalized.includes("wall")) {
+    return "CIP wall";
+  }
+  if (normalized.includes("column")) {
+    return "column";
+  }
+  if (normalized.includes("stair")) {
+    return "stair";
+  }
+  if (normalized.includes("sidewalk")) {
+    return "sidewalk";
+  }
+  if (normalized.includes("equipment pad")) {
+    return "equipment pad";
+  }
+  if (normalized.includes("housekeeping pad")) {
+    return "housekeeping pad";
+  }
+  if (normalized.includes("curb")) {
+    return "curb";
+  }
+
+  return "";
+}
+
+function getComparableQuantity(row: ValidatedRow) {
+  return row.volumeCy || row.areaSf || row.lengthLf || row.countEa || row.quantity;
+}
+
+function validateRows(
+  rows: PreviewRow[],
+  columnMap: ColumnMap,
+  assemblyOverrides: Record<string, string>,
+): ValidatedRow[] {
+  const validatedRows = rows.map((row) => {
     const itemName = getCell(row, columnMap, "itemName").trim();
-    const assemblyType = getCell(row, columnMap, "assemblyType").trim();
+    const mappedAssemblyType = normalizeAssemblyType(
+      getCell(row, columnMap, "assemblyType"),
+    );
+    const detectedAssemblyType = detectAssemblyType(itemName);
+    const manualAssemblyType = assemblyOverrides[row.id] ?? "";
+    const assemblyType =
+      manualAssemblyType || mappedAssemblyType || detectedAssemblyType;
+    const assemblyTypeSource: ValidatedRow["assemblyTypeSource"] = manualAssemblyType
+      ? "manual"
+      : mappedAssemblyType
+        ? "mapped"
+        : detectedAssemblyType
+          ? "auto"
+          : "";
     const unit = getCell(row, columnMap, "unit").trim();
     const quantity = numericValue(getCell(row, columnMap, "quantity"));
     const normalizedUnit = unit.toLowerCase();
@@ -362,8 +714,14 @@ function validateRows(rows: PreviewRow[], columnMap: ColumnMap): ValidatedRow[] 
     if (!assemblyType) {
       warnings.push("Missing assembly type");
     }
-    if (itemName && itemCounts[itemName.toLowerCase()] > 1) {
-      warnings.push("Duplicate item name");
+    if (assemblyType === "slab-on-grade" && normalizedUnit === "lf") {
+      warnings.push("Slab should not be LF");
+    }
+    if (assemblyType.includes("footing") && normalizedUnit === "sf") {
+      warnings.push("Footing should not be SF");
+    }
+    if (assemblyType === "CIP wall" && normalizedUnit === "lf") {
+      warnings.push("Wall should not be LF");
     }
     if (
       (volumeCy > 0 && volumeCy < 0.1) ||
@@ -379,6 +737,7 @@ function validateRows(rows: PreviewRow[], columnMap: ColumnMap): ValidatedRow[] 
       id: row.id,
       itemName,
       assemblyType,
+      assemblyTypeSource,
       quantity,
       unit,
       areaSf,
@@ -389,20 +748,98 @@ function validateRows(rows: PreviewRow[], columnMap: ColumnMap): ValidatedRow[] 
       warnings,
     };
   });
+
+  const duplicateCounts = validatedRows.reduce<Record<string, number>>(
+    (counts, row) => {
+      const key = `${row.itemName.trim().toLowerCase()}|${row.assemblyType}`;
+
+      if (row.itemName && row.assemblyType) {
+        counts[key] = (counts[key] ?? 0) + 1;
+      }
+
+      return counts;
+    },
+    {},
+  );
+
+  const assemblyStats = validatedRows.reduce<
+    Record<string, { count: number; total: number }>
+  >((stats, row) => {
+    const quantity = getComparableQuantity(row);
+
+    if (row.assemblyType && quantity > 0) {
+      const current = stats[row.assemblyType] ?? { count: 0, total: 0 };
+      stats[row.assemblyType] = {
+        count: current.count + 1,
+        total: current.total + quantity,
+      };
+    }
+
+    return stats;
+  }, {});
+
+  return validatedRows.map((row) => {
+    const duplicateKey = `${row.itemName.trim().toLowerCase()}|${row.assemblyType}`;
+    const quantity = getComparableQuantity(row);
+    const assemblyStat = assemblyStats[row.assemblyType];
+    const average =
+      assemblyStat && assemblyStat.count > 0
+        ? assemblyStat.total / assemblyStat.count
+        : 0;
+    const warnings = [...row.warnings];
+
+    if (duplicateCounts[duplicateKey] > 1) {
+      warnings.push("Possible duplicate item");
+    }
+    if (
+      assemblyStat &&
+      assemblyStat.count > 1 &&
+      average > 0 &&
+      quantity > 0 &&
+      (quantity > average * 3 || quantity < average * 0.3)
+    ) {
+      warnings.push("Check quantity – possible outlier");
+    }
+
+    return {
+      ...row,
+      warnings,
+    };
+  });
 }
 
 export function TakeoffImportPage() {
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<PreviewRow[]>([]);
   const [columnMap, setColumnMap] = useState<ColumnMap>(emptyColumnMap);
+  const [assemblyOverrides, setAssemblyOverrides] = useState<Record<string, string>>({});
+  const [thicknessInputs, setThicknessInputs] = useState<ThicknessInputs>({
+    slabOnGrade: "",
+    wall: "",
+  });
   const [message, setMessage] = useState("");
   const [copyMessage, setCopyMessage] = useState("");
-  const [sendMessage, setSendMessage] = useState("");
 
   const validatedRows = useMemo(
-    () => validateRows(rows, columnMap),
-    [rows, columnMap],
+    () => validateRows(rows, columnMap, assemblyOverrides),
+    [rows, columnMap, assemblyOverrides],
   );
+  const assemblyGroups = useMemo(
+    () => groupRowsByAssembly(validatedRows, thicknessInputs),
+    [validatedRows, thicknessInputs],
+  );
+  const takeoffTotals = useMemo(
+    () => summarizeRows(validatedRows, thicknessInputs),
+    [validatedRows, thicknessInputs],
+  );
+  const slabRows = validatedRows.filter((row) =>
+    row.assemblyType.includes("slab"),
+  );
+  const wallRows = validatedRows.filter((row) => row.assemblyType === "CIP wall");
+  const slabTotals = summarizeRows(slabRows, thicknessInputs);
+  const wallTotals = summarizeRows(wallRows, thicknessInputs);
+  const slabThicknessEntered = thicknessValue(thicknessInputs.slabOnGrade) > 0;
+  const wallThicknessEntered = thicknessValue(thicknessInputs.wall) > 0;
 
   const warningCount = validatedRows.reduce(
     (total, row) => total + row.warnings.length,
@@ -421,13 +858,14 @@ export function TakeoffImportPage() {
       setHeaders(parsed.headers);
       setRows(parsed.rows);
       setColumnMap(guessColumnMap(parsed.headers));
+      setAssemblyOverrides({});
       setMessage(`Loaded ${parsed.rows.length} rows.`);
       setCopyMessage("");
-      setSendMessage("");
     } catch (error) {
       setHeaders([]);
       setRows([]);
       setColumnMap(emptyColumnMap);
+      setAssemblyOverrides({});
       setMessage(
         error instanceof Error ? error.message : "Parsing failed.",
       );
@@ -435,6 +873,10 @@ export function TakeoffImportPage() {
   }
 
   function updateColumnMap(key: ColumnKey, header: string) {
+    if (key === "assemblyType") {
+      setAssemblyOverrides({});
+    }
+
     setColumnMap((current) => {
       const next = { ...current };
 
@@ -447,6 +889,13 @@ export function TakeoffImportPage() {
       next[key] = header;
       return next;
     });
+  }
+
+  function updateAssemblyOverride(rowId: string, assemblyType: string) {
+    setAssemblyOverrides((current) => ({
+      ...current,
+      [rowId]: assemblyType,
+    }));
   }
 
   function downloadSampleCsv() {
@@ -473,28 +922,6 @@ export function TakeoffImportPage() {
       setCopyMessage("Normalized rows copied as CSV.");
     } catch {
       setCopyMessage("Clipboard copy failed. Select and copy from the preview.");
-    }
-  }
-
-  function sendToNewEstimate() {
-    if (validatedRows.length === 0) {
-      setSendMessage("No normalized rows are ready to send.");
-      return;
-    }
-
-    try {
-      localStorage.setItem(
-        PENDING_TAKEOFF_STORAGE_KEY,
-        JSON.stringify({
-          createdAt: new Date().toISOString(),
-          rows: validatedRows,
-        }),
-      );
-      setSendMessage(
-        "Takeoff rows are ready. Open the Estimate Builder to add them.",
-      );
-    } catch {
-      setSendMessage("Could not save pending takeoff rows in this browser.");
     }
   }
 
@@ -595,6 +1022,173 @@ export function TakeoffImportPage() {
         )}
       </section>
 
+      {validatedRows.length > 0 ? (
+        <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <h2 className="text-xl font-semibold text-concrete-900">
+                Assembly Summary
+              </h2>
+              <p className="mt-1 text-sm text-concrete-500">
+                Grouped takeoff quantities by concrete assembly type.
+              </p>
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                <label className="space-y-2 text-sm font-medium text-concrete-900">
+                  <span>Slab-on-grade thickness (inches)</span>
+                  <input
+                    className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                    min="0"
+                    step="0.25"
+                    type="number"
+                    value={thicknessInputs.slabOnGrade}
+                    onChange={(event) =>
+                      setThicknessInputs((current) => ({
+                        ...current,
+                        slabOnGrade: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+                <label className="space-y-2 text-sm font-medium text-concrete-900">
+                  <span>Wall thickness (inches)</span>
+                  <input
+                    className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                    min="0"
+                    step="0.25"
+                    type="number"
+                    value={thicknessInputs.wall}
+                    onChange={(event) =>
+                      setThicknessInputs((current) => ({
+                        ...current,
+                        wall: event.target.value,
+                      }))
+                    }
+                  />
+                </label>
+              </div>
+              {takeoffTotals.totalCalculatedCy > 0 ? (
+                <p className="mt-3 text-sm font-semibold text-concrete-700">
+                  Thickness conversion adds{" "}
+                  {formatQuantity(takeoffTotals.totalCalculatedCy)} CY from SF
+                  takeoff rows without imported CY.
+                </p>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Total Slab SF
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {formatQuantity(
+                    validatedRows
+                      .filter((row) => row.assemblyType.includes("slab"))
+                      .reduce((total, row) => total + row.areaSf, 0),
+                  )}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Slab CY
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {slabTotals.totalEffectiveCy
+                    ? formatQuantity(slabTotals.totalEffectiveCy)
+                    : slabRows.length > 0 && !slabThicknessEntered
+                      ? "CY not calculated (enter thickness)"
+                      : "0"}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Total Footing LF
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {formatQuantity(
+                    validatedRows
+                      .filter((row) => row.assemblyType.includes("footing"))
+                      .reduce((total, row) => total + row.lengthLf, 0),
+                  )}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Total Wall SF
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {formatQuantity(
+                    validatedRows
+                      .filter((row) => row.assemblyType === "CIP wall")
+                      .reduce((total, row) => total + row.areaSf, 0),
+                  )}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Wall CY
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {wallTotals.totalEffectiveCy
+                    ? formatQuantity(wallTotals.totalEffectiveCy)
+                    : wallRows.length > 0 && !wallThicknessEntered
+                      ? "CY not calculated (enter thickness)"
+                      : "0"}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Total CY
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {formatQuantity(takeoffTotals.totalEffectiveCy)}
+                </p>
+              </div>
+              <div className="rounded-md bg-concrete-50 p-3">
+                <p className="text-xs font-semibold uppercase text-concrete-500">
+                  Warnings
+                </p>
+                <p className="mt-1 font-semibold text-concrete-900">
+                  {warningCount}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-4">
+            {assemblyGroups.map((group) => (
+              <div
+                key={group.assemblyType}
+                className="rounded-lg border border-concrete-100"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-concrete-100 bg-concrete-50 px-4 py-3">
+                  <h3 className="font-semibold text-concrete-900">
+                    {group.label}
+                  </h3>
+                  <span className="text-sm font-semibold text-concrete-600">
+                    {getGroupPrimaryTotal(group)}
+                  </span>
+                </div>
+                <div className="divide-y divide-concrete-100">
+                  {group.rows.map((row) => (
+                    <div
+                      key={row.id}
+                      className="grid gap-2 px-4 py-3 text-sm sm:grid-cols-[1fr_auto]"
+                    >
+                      <span className="font-medium text-concrete-900">
+                        {row.itemName || "Unnamed item"}
+                      </span>
+                      <span className="text-concrete-600">
+                        {getPrimaryQuantity(row, thicknessInputs)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
       <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-concrete-900">
@@ -612,24 +1206,11 @@ export function TakeoffImportPage() {
             >
               Copy Normalized Rows
             </button>
-            <button
-              className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
-              disabled={!hasNormalizedRows}
-              type="button"
-              onClick={sendToNewEstimate}
-            >
-              Send to New Estimate
-            </button>
           </div>
         </div>
         {copyMessage ? (
           <p className="mt-2 text-sm font-semibold text-concrete-700">
             {copyMessage}
-          </p>
-        ) : null}
-        {sendMessage ? (
-          <p className="mt-2 text-sm font-semibold text-concrete-700">
-            {sendMessage}
           </p>
         ) : null}
 
@@ -639,7 +1220,7 @@ export function TakeoffImportPage() {
               <thead className="bg-concrete-50">
                 <tr>
                   <th className="border-b border-concrete-100 p-3">Item</th>
-                  <th className="border-b border-concrete-100 p-3">Assembly</th>
+                  <th className="border-b border-concrete-100 p-3">Assembly Type</th>
                   <th className="border-b border-concrete-100 p-3">Qty</th>
                   <th className="border-b border-concrete-100 p-3">Unit</th>
                   <th className="border-b border-concrete-100 p-3">Mapped Qty</th>
@@ -648,12 +1229,35 @@ export function TakeoffImportPage() {
               </thead>
               <tbody>
                 {validatedRows.slice(0, 25).map((row) => (
-                  <tr key={row.id}>
+                  <tr
+                    key={row.id}
+                    className={row.warnings.length > 0 ? "bg-red-50" : ""}
+                  >
                     <td className="border-b border-concrete-100 p-3 font-medium text-concrete-900">
                       {row.itemName || "Unnamed item"}
                     </td>
-                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
-                      {row.assemblyType || "-"}
+                    <td className="border-b border-concrete-100 p-3">
+                      <div className="space-y-1">
+                        <select
+                          className="h-10 w-full min-w-36 rounded-md border border-concrete-100 bg-white px-2 text-sm text-concrete-900 outline-none focus:border-durata-green"
+                          value={row.assemblyType}
+                          onChange={(event) =>
+                            updateAssemblyOverride(row.id, event.target.value)
+                          }
+                        >
+                          <option value="">Unclassified</option>
+                          {assemblyTypeOptions.map((assemblyType) => (
+                            <option key={assemblyType} value={assemblyType}>
+                              {assemblyType}
+                            </option>
+                          ))}
+                        </select>
+                        {row.assemblyTypeSource === "manual" ? (
+                          <span className="text-xs font-semibold text-concrete-500">
+                            manual
+                          </span>
+                        ) : null}
+                      </div>
                     </td>
                     <td className="border-b border-concrete-100 p-3 text-concrete-600">
                       {row.quantity || "-"}
@@ -673,9 +1277,14 @@ export function TakeoffImportPage() {
                     </td>
                     <td className="border-b border-concrete-100 p-3">
                       {row.warnings.length > 0 ? (
-                        <span className="text-xs font-semibold text-amber-700">
-                          {row.warnings.join("; ")}
-                        </span>
+                        <div className="space-y-1">
+                          <span className="block text-xs font-semibold text-red-700">
+                            Warning
+                          </span>
+                          <span className="block text-xs font-semibold text-amber-700">
+                            {row.warnings.join("; ")}
+                          </span>
+                        </div>
                       ) : (
                         <span className="text-xs font-semibold text-durata-green">
                           Ready
