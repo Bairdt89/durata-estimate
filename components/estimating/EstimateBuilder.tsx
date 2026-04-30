@@ -249,6 +249,28 @@ type BidCompetitiveness =
   | "Standard"
   | "Selective / High Margin";
 
+type CalibrationRecord = {
+  id: string;
+  projectName: string;
+  bidType: BidType;
+  totalCost: number;
+  totalBid: number;
+  grossMarginPercent: number;
+  projectSf?: number;
+  concreteCy?: number;
+};
+
+type HistoricalBidPerformance = {
+  avgMargin: number | null;
+  minMargin: number | null;
+  maxMargin: number | null;
+  avgPricePerSf: number | null;
+  avgPricePerCy: number | null;
+  count: number;
+};
+
+const CALIBRATION_RECORD_STORAGE_KEY = "durata_calibration_records";
+
 const bidMarginGuidance: Record<
   BidType,
   { min: number; max: number; midpoint: number }
@@ -1007,6 +1029,122 @@ function normalizePendingTakeoffImport(value: unknown): PendingTakeoffImport | n
   };
 }
 
+function parseCalibrationRecords(value: string | null) {
+  if (!value) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed
+      .map((record): CalibrationRecord | null => {
+        if (!record || typeof record !== "object") {
+          return null;
+        }
+
+        const safeRecord = record as Partial<
+          CalibrationRecord & {
+            totalBidAmount: number;
+          }
+        >;
+        const bidType = safeRecord.bidType;
+
+        if (
+          bidType !== "Hard Bid" &&
+          bidType !== "Negotiated" &&
+          bidType !== "Design-Build" &&
+          bidType !== "Budget / ROM"
+        ) {
+          return null;
+        }
+
+        const totalBid =
+          typeof safeRecord.totalBid === "number"
+            ? safeRecord.totalBid
+            : typeof safeRecord.totalBidAmount === "number"
+              ? safeRecord.totalBidAmount
+              : 0;
+        const totalCost =
+          typeof safeRecord.totalCost === "number" ? safeRecord.totalCost : 0;
+        const grossMarginPercent =
+          typeof safeRecord.grossMarginPercent === "number"
+            ? safeRecord.grossMarginPercent
+            : totalBid > 0
+              ? ((totalBid - totalCost) / totalBid) * 100
+              : 0;
+
+        return {
+          id: typeof safeRecord.id === "string" ? safeRecord.id : `record-${Date.now()}`,
+          projectName:
+            typeof safeRecord.projectName === "string"
+              ? safeRecord.projectName
+              : "Calibration record",
+          bidType,
+          totalCost,
+          totalBid,
+          grossMarginPercent,
+          projectSf:
+            typeof safeRecord.projectSf === "number"
+              ? safeRecord.projectSf
+              : undefined,
+          concreteCy:
+            typeof safeRecord.concreteCy === "number"
+              ? safeRecord.concreteCy
+              : undefined,
+        };
+      })
+      .filter((record): record is CalibrationRecord => Boolean(record));
+  } catch {
+    return [];
+  }
+}
+
+function getHistoricalBidPerformance(
+  records: CalibrationRecord[],
+  bidType: BidType,
+): HistoricalBidPerformance {
+  const matchingRecords = records.filter((record) => record.bidType === bidType);
+  const margins = matchingRecords
+    .map((record) => record.grossMarginPercent)
+    .filter((value) => Number.isFinite(value));
+  const pricesPerSf = matchingRecords
+    .map((record) =>
+      record.projectSf && record.projectSf > 0
+        ? record.totalBid / record.projectSf
+        : null,
+    )
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+  const pricesPerCy = matchingRecords
+    .map((record) =>
+      record.concreteCy && record.concreteCy > 0
+        ? record.totalBid / record.concreteCy
+        : null,
+    )
+    .filter((value): value is number => value !== null && Number.isFinite(value));
+
+  return {
+    avgMargin: average(margins),
+    minMargin: margins.length > 0 ? Math.min(...margins) : null,
+    maxMargin: margins.length > 0 ? Math.max(...margins) : null,
+    avgPricePerSf: average(pricesPerSf),
+    avgPricePerCy: average(pricesPerCy),
+    count: matchingRecords.length,
+  };
+}
+
+function average(values: number[]) {
+  if (values.length === 0) {
+    return null;
+  }
+
+  return values.reduce((total, value) => total + value, 0) / values.length;
+}
+
 function estimateSnapshot(estimate: Estimate, rates: DefaultRateTable) {
   return JSON.stringify({
     ...estimate,
@@ -1021,6 +1159,9 @@ export function EstimateBuilder() {
   );
   const [showProposal, setShowProposal] = useState(false);
   const [savedEstimates, setSavedEstimates] = useState<SavedEstimate[]>([]);
+  const [calibrationRecords, setCalibrationRecords] = useState<
+    CalibrationRecord[]
+  >([]);
   const [saveMessage, setSaveMessage] = useState("");
   const [storageReady, setStorageReady] = useState(false);
   const [lastSavedSnapshot, setLastSavedSnapshot] = useState("");
@@ -1085,6 +1226,17 @@ export function EstimateBuilder() {
       }
     } catch {
       setTakeoffImportMessage("Imported takeoff data could not be read.");
+    }
+
+    try {
+      setCalibrationRecords(
+        parseCalibrationRecords(
+          globalThis.localStorage?.getItem(CALIBRATION_RECORD_STORAGE_KEY) ??
+            null,
+        ),
+      );
+    } catch {
+      setCalibrationRecords([]);
     }
   }, []);
 
@@ -1203,6 +1355,21 @@ export function EstimateBuilder() {
     pricePerCy,
   ]);
   const selectedBidGuidance = bidMarginGuidance[bidType];
+  const historicalBidPerformance = useMemo(
+    () => getHistoricalBidPerformance(calibrationRecords, bidType),
+    [bidType, calibrationRecords],
+  );
+  const hasHistoricalMarginGuidance =
+    historicalBidPerformance.avgMargin !== null &&
+    historicalBidPerformance.minMargin !== null &&
+    historicalBidPerformance.maxMargin !== null;
+  const historicalMarginGuidance = hasHistoricalMarginGuidance
+    ? {
+        min: historicalBidPerformance.minMargin ?? 0,
+        max: historicalBidPerformance.maxMargin ?? 0,
+        midpoint: historicalBidPerformance.avgMargin ?? 0,
+      }
+    : null;
   const activeRiskMarginAdjustments = getRiskMarginAdjustments(estimate.riskFlags);
   const totalRiskMarginAdjustment = activeRiskMarginAdjustments.reduce(
     (total, adjustment) => total + adjustment.adjustment,
@@ -1213,18 +1380,31 @@ export function EstimateBuilder() {
     max: selectedBidGuidance.max + totalRiskMarginAdjustment,
     midpoint: selectedBidGuidance.midpoint + totalRiskMarginAdjustment,
   };
+  const effectiveBidGuidance = historicalMarginGuidance ?? riskAdjustedBidGuidance;
+  const historicalMarginComparison =
+    !hasHistoricalMarginGuidance
+      ? ""
+      : estimateTotals.grossMarginPercent > effectiveBidGuidance.max
+        ? "Above your range - verify competitiveness"
+        : estimateTotals.grossMarginPercent < effectiveBidGuidance.min
+          ? "Below your range - verify scope and risk coverage"
+          : estimateTotals.grossMarginPercent > effectiveBidGuidance.midpoint
+            ? "Above your historical average - verify competitiveness"
+            : estimateTotals.grossMarginPercent < effectiveBidGuidance.midpoint
+              ? "Below your historical average - verify scope and risk coverage"
+              : "Matches your historical average";
   const recommendedBidRange = {
     low: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      riskAdjustedBidGuidance.min,
+      effectiveBidGuidance.min,
     ),
     target: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      riskAdjustedBidGuidance.midpoint,
+      effectiveBidGuidance.midpoint,
     ),
     high: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      riskAdjustedBidGuidance.max,
+      effectiveBidGuidance.max,
     ),
   };
   const competitivenessAdjustment =
@@ -1252,10 +1432,14 @@ export function EstimateBuilder() {
     ),
   };
   const bidMarginMessage =
-    estimateTotals.grossMarginPercent < riskAdjustedBidGuidance.min
-      ? "Margin below recommended range for this bid type"
-      : estimateTotals.grossMarginPercent > riskAdjustedBidGuidance.max
-        ? "Margin above typical range (verify competitiveness)"
+    estimateTotals.grossMarginPercent < effectiveBidGuidance.min
+      ? hasHistoricalMarginGuidance
+        ? "Margin below your historical range - verify scope and risk coverage"
+        : "Margin below recommended range for this bid type"
+      : estimateTotals.grossMarginPercent > effectiveBidGuidance.max
+        ? hasHistoricalMarginGuidance
+          ? "Margin above your historical range - verify competitiveness"
+          : "Margin above typical range (verify competitiveness)"
         : "";
   const bidCostDrivers = [
     {
@@ -1287,7 +1471,7 @@ export function EstimateBuilder() {
       flagged:
         estimate.profitPercent >
         profitPercentForGrossMargin(
-          riskAdjustedBidGuidance.max,
+          effectiveBidGuidance.max,
           estimate.overheadPercent,
         ),
     },
@@ -2294,21 +2478,121 @@ export function EstimateBuilder() {
             value={`${estimateTotals.grossMarginPercent.toFixed(2)}%`}
           />
           <SummaryCard
-            label="Base recommended range"
-            value={`${selectedBidGuidance.min}% to ${selectedBidGuidance.max}%`}
+            label={
+              hasHistoricalMarginGuidance
+                ? "Based on your past jobs"
+                : "Base recommended range"
+            }
+            value={
+              hasHistoricalMarginGuidance
+                ? `${effectiveBidGuidance.min.toFixed(
+                    1,
+                  )}% to ${effectiveBidGuidance.max.toFixed(1)}%`
+                : `${selectedBidGuidance.min}% to ${selectedBidGuidance.max}%`
+            }
           />
           <SummaryCard
-            label="Adjusted recommended range"
-            value={`${riskAdjustedBidGuidance.min}% to ${riskAdjustedBidGuidance.max}%`}
+            label={
+              hasHistoricalMarginGuidance
+                ? "Your average"
+                : "Adjusted recommended range"
+            }
+            value={
+              hasHistoricalMarginGuidance
+                ? `${effectiveBidGuidance.midpoint.toFixed(1)}%`
+                : `${riskAdjustedBidGuidance.min}% to ${riskAdjustedBidGuidance.max}%`
+            }
           />
           <SummaryCard
-            label="Risk-adjusted midpoint"
+            label={
+              hasHistoricalMarginGuidance
+                ? "Static risk midpoint"
+                : "Risk-adjusted midpoint"
+            }
             value={`${riskAdjustedBidGuidance.midpoint}%`}
           />
           <SummaryCard
             label="Base midpoint"
             value={`${selectedBidGuidance.midpoint}%`}
           />
+        </div>
+        <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-concrete-900">
+                Based on your past jobs
+              </p>
+              <p className="mt-1 text-xs font-medium text-concrete-600">
+                {historicalBidPerformance.count > 0
+                  ? `${bidType}: ${historicalBidPerformance.count} ${
+                      historicalBidPerformance.count === 1 ? "job" : "jobs"
+                    }`
+                  : "No historical data yet"}
+              </p>
+            </div>
+            {historicalMarginComparison ? (
+              <p
+                className={`rounded-full px-3 py-1 text-xs font-semibold ${
+                  historicalMarginComparison.startsWith("Above")
+                    ? "bg-emerald-100 text-emerald-800"
+                    : historicalMarginComparison.startsWith("Below")
+                      ? "bg-amber-100 text-amber-800"
+                      : "bg-concrete-100 text-concrete-700"
+                }`}
+              >
+                {historicalMarginComparison}
+              </p>
+            ) : null}
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-4">
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Avg Margin
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {historicalBidPerformance.avgMargin === null
+                  ? "N/A"
+                  : `${historicalBidPerformance.avgMargin.toFixed(1)}%`}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Range
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {historicalBidPerformance.minMargin === null ||
+                historicalBidPerformance.maxMargin === null
+                  ? "N/A"
+                  : `${historicalBidPerformance.minMargin.toFixed(
+                      1,
+                    )}% – ${historicalBidPerformance.maxMargin.toFixed(1)}%`}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Avg $/SF
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {historicalBidPerformance.avgPricePerSf === null
+                  ? "N/A"
+                  : money(historicalBidPerformance.avgPricePerSf)}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Avg $/CY
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {historicalBidPerformance.avgPricePerCy === null
+                  ? "N/A"
+                  : money(historicalBidPerformance.avgPricePerCy)}
+              </p>
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-concrete-500">
+            Advisory only. Historical records adjust recommendation ranges for
+            comparison and do not change estimate pricing.
+          </p>
         </div>
         {activeRiskMarginAdjustments.length > 0 ? (
           <div className="mt-4 rounded-md border border-durata-green/20 bg-green-50 p-3 text-sm text-concrete-700">
