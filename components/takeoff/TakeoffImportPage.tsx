@@ -16,6 +16,23 @@ type ColumnKey =
 
 type ColumnMap = Record<ColumnKey, string>;
 
+type ImportMode = "takeoff" | "existingEstimate";
+
+type ExistingEstimateColumnKey =
+  | "ignore"
+  | "scopeItem"
+  | "quantity"
+  | "unit"
+  | "labor"
+  | "material"
+  | "equipment"
+  | "subcontractor"
+  | "totalCost"
+  | "sellPrice"
+  | "notes";
+
+type ExistingEstimateColumnMap = Record<ExistingEstimateColumnKey, string>;
+
 type PreviewRow = {
   id: string;
   values: Record<string, string>;
@@ -37,6 +54,21 @@ type ValidatedRow = {
   lengthLf: number;
   volumeCy: number;
   countEa: number;
+  notes: string;
+  warnings: string[];
+};
+
+type ExistingEstimateRow = {
+  id: string;
+  scopeItem: string;
+  quantity: number;
+  unit: string;
+  labor: number;
+  material: number;
+  equipment: number;
+  subcontractor: number;
+  totalCost: number;
+  sellPrice: number;
   notes: string;
   warnings: string[];
 };
@@ -92,6 +124,23 @@ const columnOptions: { key: ColumnKey; label: string }[] = [
   { key: "notes", label: "Notes" },
 ];
 
+const existingEstimateColumnOptions: {
+  key: ExistingEstimateColumnKey;
+  label: string;
+}[] = [
+  { key: "ignore", label: "Ignore" },
+  { key: "scopeItem", label: "Scope / Item" },
+  { key: "quantity", label: "Quantity" },
+  { key: "unit", label: "Unit" },
+  { key: "labor", label: "Labor" },
+  { key: "material", label: "Material" },
+  { key: "equipment", label: "Equipment" },
+  { key: "subcontractor", label: "Subcontractor" },
+  { key: "totalCost", label: "Total Cost" },
+  { key: "sellPrice", label: "Sell Price" },
+  { key: "notes", label: "Notes" },
+];
+
 const emptyColumnMap: ColumnMap = {
   ignore: "",
   itemName: "",
@@ -102,6 +151,20 @@ const emptyColumnMap: ColumnMap = {
   lengthLf: "",
   volumeCy: "",
   countEa: "",
+  notes: "",
+};
+
+const emptyExistingEstimateColumnMap: ExistingEstimateColumnMap = {
+  ignore: "",
+  scopeItem: "",
+  quantity: "",
+  unit: "",
+  labor: "",
+  material: "",
+  equipment: "",
+  subcontractor: "",
+  totalCost: "",
+  sellPrice: "",
   notes: "",
 };
 
@@ -205,6 +268,40 @@ const headerPatterns: Record<Exclude<ColumnKey, "ignore">, RegExp[]> = {
     /\bvolume\b/,
   ],
   countEa: [/\bcount\s*ea\b/, /\beach\b/, /\bea\b/, /\bcount\b/],
+  notes: [/\bnotes\b/, /\bnote\b/, /\bcomments\b/, /\bcomment\b/, /\bremarks\b/],
+};
+
+const existingEstimateHeaderPatterns: Record<
+  Exclude<ExistingEstimateColumnKey, "ignore">,
+  RegExp[]
+> = {
+  scopeItem: [
+    /\bscope\s*item\b/,
+    /\bscope\b/,
+    /\bitem\s*name\b/,
+    /\bitem\b/,
+    /\bdescription\b/,
+    /\bwork\s*item\b/,
+  ],
+  quantity: [/\bquantity\b/, /\bqty\b/, /\btakeoff\b/],
+  unit: [/\bunit\b/, /\buom\b/, /\bmeasure\b/],
+  labor: [/\blabor\b/, /\blabour\b/, /\bmanpower\b/],
+  material: [/\bmaterial\b/, /\bmaterials\b/, /\bmat\b/],
+  equipment: [/\bequipment\b/, /\bequip\b/],
+  subcontractor: [/\bsubcontractor\b/, /\bsubcontract\b/, /\bsub\b/],
+  totalCost: [
+    /\btotal\s*cost\b/,
+    /\bcost\s*total\b/,
+    /\bdirect\s*cost\b/,
+    /\bestimate\s*cost\b/,
+  ],
+  sellPrice: [
+    /\bsell\s*price\b/,
+    /\bbid\s*price\b/,
+    /\bproposal\s*price\b/,
+    /\bcontract\s*price\b/,
+    /\bprice\b/,
+  ],
   notes: [/\bnotes\b/, /\bnote\b/, /\bcomments\b/, /\bcomment\b/, /\bremarks\b/],
 };
 
@@ -339,6 +436,30 @@ function guessColumnMap(headers: string[]): ColumnMap {
   return next;
 }
 
+function guessExistingEstimateColumnMap(headers: string[]): ExistingEstimateColumnMap {
+  const next = { ...emptyExistingEstimateColumnMap };
+
+  headers.forEach((header) => {
+    const normalized = header.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+    for (const key of Object.keys(
+      existingEstimateHeaderPatterns,
+    ) as Exclude<ExistingEstimateColumnKey, "ignore">[]) {
+      if (
+        !next[key] &&
+        existingEstimateHeaderPatterns[key].some((pattern) =>
+          pattern.test(normalized),
+        )
+      ) {
+        next[key] = header;
+        break;
+      }
+    }
+  });
+
+  return next;
+}
+
 function csvEscape(value: string | number) {
   const stringValue = String(value ?? "");
 
@@ -431,6 +552,17 @@ function summarizeRows(rows: ValidatedRow[], thicknessInputs?: ThicknessInputs) 
       totalEffectiveCy: 0,
       totalEa: 0,
     },
+  );
+}
+
+function MiniSummary({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-concrete-50 p-3">
+      <p className="text-xs font-semibold uppercase text-concrete-500">
+        {label}
+      </p>
+      <p className="mt-1 font-semibold text-concrete-900">{value}</p>
+    </div>
   );
 }
 
@@ -564,6 +696,75 @@ function numericValue(value: string) {
 function getCell(row: PreviewRow, columnMap: ColumnMap, key: ColumnKey) {
   const header = columnMap[key];
   return header ? row.values[header] ?? "" : "";
+}
+
+function getExistingEstimateCell(
+  row: PreviewRow,
+  columnMap: ExistingEstimateColumnMap,
+  key: ExistingEstimateColumnKey,
+) {
+  const header = columnMap[key];
+  return header ? row.values[header] ?? "" : "";
+}
+
+function normalizeExistingEstimateRows(
+  rows: PreviewRow[],
+  columnMap: ExistingEstimateColumnMap,
+): ExistingEstimateRow[] {
+  return rows.map((row) => {
+    const scopeItem = getExistingEstimateCell(row, columnMap, "scopeItem").trim();
+    const quantity = numericValue(
+      getExistingEstimateCell(row, columnMap, "quantity"),
+    );
+    const unit = getExistingEstimateCell(row, columnMap, "unit").trim();
+    const labor = numericValue(getExistingEstimateCell(row, columnMap, "labor"));
+    const material = numericValue(
+      getExistingEstimateCell(row, columnMap, "material"),
+    );
+    const equipment = numericValue(
+      getExistingEstimateCell(row, columnMap, "equipment"),
+    );
+    const subcontractor = numericValue(
+      getExistingEstimateCell(row, columnMap, "subcontractor"),
+    );
+    const explicitTotalCost = numericValue(
+      getExistingEstimateCell(row, columnMap, "totalCost"),
+    );
+    const totalCost =
+      explicitTotalCost || labor + material + equipment + subcontractor;
+    const sellPrice = numericValue(
+      getExistingEstimateCell(row, columnMap, "sellPrice"),
+    );
+    const warnings: string[] = [];
+
+    if (!scopeItem) {
+      warnings.push("Missing scope / item");
+    }
+    if (!quantity) {
+      warnings.push("Missing quantity");
+    }
+    if (!unit && quantity > 0) {
+      warnings.push("Missing unit");
+    }
+    if (!totalCost && !sellPrice) {
+      warnings.push("Missing cost or sell price");
+    }
+
+    return {
+      id: row.id,
+      scopeItem,
+      quantity,
+      unit,
+      labor,
+      material,
+      equipment,
+      subcontractor,
+      totalCost,
+      sellPrice,
+      notes: getExistingEstimateCell(row, columnMap, "notes").trim(),
+      warnings,
+    };
+  });
 }
 
 function normalizeAssemblyType(value: string) {
@@ -854,9 +1055,12 @@ function validateRows(
 }
 
 export function TakeoffImportPage() {
+  const [importMode, setImportMode] = useState<ImportMode>("takeoff");
   const [headers, setHeaders] = useState<string[]>([]);
   const [rows, setRows] = useState<PreviewRow[]>([]);
   const [columnMap, setColumnMap] = useState<ColumnMap>(emptyColumnMap);
+  const [existingEstimateColumnMap, setExistingEstimateColumnMap] =
+    useState<ExistingEstimateColumnMap>(emptyExistingEstimateColumnMap);
   const [assemblyOverrides, setAssemblyOverrides] = useState<Record<string, string>>({});
   const [thicknessInputs, setThicknessInputs] = useState<ThicknessInputs>({
     slabOnGrade: "",
@@ -877,6 +1081,34 @@ export function TakeoffImportPage() {
     () => summarizeRows(validatedRows, thicknessInputs),
     [validatedRows, thicknessInputs],
   );
+  const existingEstimateRows = useMemo(
+    () => normalizeExistingEstimateRows(rows, existingEstimateColumnMap),
+    [rows, existingEstimateColumnMap],
+  );
+  const existingEstimateTotals = useMemo(
+    () =>
+      existingEstimateRows.reduce(
+        (totals, row) => ({
+          labor: totals.labor + row.labor,
+          material: totals.material + row.material,
+          equipment: totals.equipment + row.equipment,
+          subcontractor: totals.subcontractor + row.subcontractor,
+          totalCost: totals.totalCost + row.totalCost,
+          sellPrice: totals.sellPrice + row.sellPrice,
+          warnings: totals.warnings + row.warnings.length,
+        }),
+        {
+          labor: 0,
+          material: 0,
+          equipment: 0,
+          subcontractor: 0,
+          totalCost: 0,
+          sellPrice: 0,
+          warnings: 0,
+        },
+      ),
+    [existingEstimateRows],
+  );
   const slabRows = validatedRows.filter((row) =>
     row.assemblyType.includes("slab"),
   );
@@ -891,6 +1123,7 @@ export function TakeoffImportPage() {
     0,
   );
   const hasNormalizedRows = validatedRows.length > 0;
+  const hasExistingEstimateRows = existingEstimateRows.length > 0;
 
   async function handleFile(file: File | null) {
     if (!file) {
@@ -903,6 +1136,7 @@ export function TakeoffImportPage() {
       setHeaders(parsed.headers);
       setRows(parsed.rows);
       setColumnMap(guessColumnMap(parsed.headers));
+      setExistingEstimateColumnMap(guessExistingEstimateColumnMap(parsed.headers));
       setAssemblyOverrides({});
       setMessage(`Loaded ${parsed.rows.length} rows.`);
       setCopyMessage("");
@@ -910,6 +1144,7 @@ export function TakeoffImportPage() {
       setHeaders([]);
       setRows([]);
       setColumnMap(emptyColumnMap);
+      setExistingEstimateColumnMap(emptyExistingEstimateColumnMap);
       setAssemblyOverrides({});
       setMessage(
         error instanceof Error ? error.message : "Parsing failed.",
@@ -926,6 +1161,24 @@ export function TakeoffImportPage() {
       const next = { ...current };
 
       (Object.keys(next) as ColumnKey[]).forEach((currentKey) => {
+        if (currentKey !== "ignore" && currentKey !== key && next[currentKey] === header) {
+          next[currentKey] = "";
+        }
+      });
+
+      next[key] = header;
+      return next;
+    });
+  }
+
+  function updateExistingEstimateColumnMap(
+    key: ExistingEstimateColumnKey,
+    header: string,
+  ) {
+    setExistingEstimateColumnMap((current) => {
+      const next = { ...current };
+
+      (Object.keys(next) as ExistingEstimateColumnKey[]).forEach((currentKey) => {
         if (currentKey !== "ignore" && currentKey !== key && next[currentKey] === header) {
           next[currentKey] = "";
         }
@@ -1025,7 +1278,7 @@ export function TakeoffImportPage() {
           <label className="inline-flex h-11 cursor-pointer items-center rounded-md bg-durata-green px-4 text-sm font-semibold text-white hover:bg-concrete-900">
             Upload CSV
             <input
-              accept=".csv,.xlsx,.xls,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              accept=".csv,text/csv"
               className="sr-only"
               type="file"
               onChange={(event) => {
@@ -1044,10 +1297,42 @@ export function TakeoffImportPage() {
         <h2 className="text-lg font-semibold text-concrete-900">
           Import Instructions
         </h2>
+        <div className="mt-4 flex flex-wrap gap-2">
+          {[
+            { value: "takeoff", label: "Takeoff CSV" },
+            { value: "existingEstimate", label: "Existing Estimate CSV" },
+          ].map((mode) => (
+            <button
+              key={mode.value}
+              className={`rounded-md px-4 py-2 text-sm font-semibold ${
+                importMode === mode.value
+                  ? "bg-durata-green text-white"
+                  : "border border-concrete-100 bg-white text-concrete-900 hover:bg-concrete-50"
+              }`}
+              type="button"
+              onClick={() => {
+                setImportMode(mode.value as ImportMode);
+                setCopyMessage("");
+              }}
+            >
+              {mode.label}
+            </button>
+          ))}
+        </div>
         <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-concrete-600">
-          <li>Export Bluebeam, STACK, PlanSwift, or Excel takeoff data as CSV.</li>
-          <li>Upload the CSV here and confirm the detected column mapping.</li>
-          <li>Review row warnings before using the normalized data elsewhere.</li>
+          {importMode === "takeoff" ? (
+            <>
+              <li>Export Bluebeam, STACK, PlanSwift, or Excel takeoff data as CSV.</li>
+              <li>Upload the CSV here and confirm the detected column mapping.</li>
+              <li>Review row warnings before using the normalized data elsewhere.</li>
+            </>
+          ) : (
+            <>
+              <li>Export an existing estimate as CSV.</li>
+              <li>Map scope, quantity, cost, sell price, and notes columns.</li>
+              <li>Preview and summarize only. Conversion to assemblies is not enabled yet.</li>
+            </>
+          )}
         </ol>
         <p className="mt-3 text-sm font-semibold text-concrete-700">
           Excel `.xlsx` and `.xls` parsing is temporarily disabled. Use CSV for
@@ -1064,30 +1349,58 @@ export function TakeoffImportPage() {
         ) : null}
         {headers.length > 0 ? (
           <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-            {columnOptions
-              .filter((option) => option.key !== "ignore")
-              .map((option) => (
-                <label
-                  key={option.key}
-                  className="space-y-2 text-sm font-medium text-concrete-900"
-                >
-                  <span>{option.label}</span>
-                  <select
-                    className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
-                    value={columnMap[option.key]}
-                    onChange={(event) =>
-                      updateColumnMap(option.key, event.target.value)
-                    }
-                  >
-                    <option value="">Not mapped</option>
-                    {headers.map((header) => (
-                      <option key={header} value={header}>
-                        {header}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ))}
+            {importMode === "takeoff"
+              ? columnOptions
+                  .filter((option) => option.key !== "ignore")
+                  .map((option) => (
+                    <label
+                      key={option.key}
+                      className="space-y-2 text-sm font-medium text-concrete-900"
+                    >
+                      <span>{option.label}</span>
+                      <select
+                        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                        value={columnMap[option.key]}
+                        onChange={(event) =>
+                          updateColumnMap(option.key, event.target.value)
+                        }
+                      >
+                        <option value="">Not mapped</option>
+                        {headers.map((header) => (
+                          <option key={header} value={header}>
+                            {header}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))
+              : existingEstimateColumnOptions
+                  .filter((option) => option.key !== "ignore")
+                  .map((option) => (
+                    <label
+                      key={option.key}
+                      className="space-y-2 text-sm font-medium text-concrete-900"
+                    >
+                      <span>{option.label}</span>
+                      <select
+                        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                        value={existingEstimateColumnMap[option.key]}
+                        onChange={(event) =>
+                          updateExistingEstimateColumnMap(
+                            option.key,
+                            event.target.value,
+                          )
+                        }
+                      >
+                        <option value="">Not mapped</option>
+                        {headers.map((header) => (
+                          <option key={header} value={header}>
+                            {header}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ))}
           </div>
         ) : (
           <p className="mt-4 text-sm text-concrete-500">
@@ -1096,7 +1409,7 @@ export function TakeoffImportPage() {
         )}
       </section>
 
-      {validatedRows.length > 0 ? (
+      {importMode === "takeoff" && validatedRows.length > 0 ? (
         <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -1263,6 +1576,27 @@ export function TakeoffImportPage() {
         </section>
       ) : null}
 
+      {importMode === "existingEstimate" && existingEstimateRows.length > 0 ? (
+        <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+          <h2 className="text-xl font-semibold text-concrete-900">
+            Existing Estimate Summary
+          </h2>
+          <p className="mt-1 text-sm text-concrete-500">
+            Preview only. Existing estimate rows are not converted to assemblies yet.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+            <MiniSummary label="Rows" value={String(existingEstimateRows.length)} />
+            <MiniSummary label="Labor" value={`$${formatQuantity(existingEstimateTotals.labor)}`} />
+            <MiniSummary label="Material" value={`$${formatQuantity(existingEstimateTotals.material)}`} />
+            <MiniSummary label="Equipment" value={`$${formatQuantity(existingEstimateTotals.equipment)}`} />
+            <MiniSummary label="Subcontractor" value={`$${formatQuantity(existingEstimateTotals.subcontractor)}`} />
+            <MiniSummary label="Total Cost" value={`$${formatQuantity(existingEstimateTotals.totalCost)}`} />
+            <MiniSummary label="Sell Price" value={`$${formatQuantity(existingEstimateTotals.sellPrice)}`} />
+            <MiniSummary label="Warnings" value={String(existingEstimateTotals.warnings)} />
+          </div>
+        </section>
+      ) : null}
+
       <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-xl font-semibold text-concrete-900">
@@ -1270,24 +1604,30 @@ export function TakeoffImportPage() {
           </h2>
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-sm text-concrete-500">
-              {validatedRows.length} rows, {warningCount} warnings
+              {importMode === "takeoff"
+                ? `${validatedRows.length} rows, ${warningCount} warnings`
+                : `${existingEstimateRows.length} rows, ${existingEstimateTotals.warnings} warnings`}
             </p>
-            <button
-              className="rounded-md border border-concrete-100 px-3 py-2 text-xs font-semibold text-concrete-900 hover:bg-concrete-50 disabled:cursor-not-allowed disabled:text-concrete-400"
-              disabled={!hasNormalizedRows}
-              type="button"
-              onClick={copyNormalizedRows}
-            >
-              Copy Normalized Rows
-            </button>
-            <button
-              className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
-              disabled={!hasNormalizedRows}
-              type="button"
-              onClick={createEstimateFromTakeoff}
-            >
-              Create New Estimate from Takeoff
-            </button>
+            {importMode === "takeoff" ? (
+              <>
+                <button
+                  className="rounded-md border border-concrete-100 px-3 py-2 text-xs font-semibold text-concrete-900 hover:bg-concrete-50 disabled:cursor-not-allowed disabled:text-concrete-400"
+                  disabled={!hasNormalizedRows}
+                  type="button"
+                  onClick={copyNormalizedRows}
+                >
+                  Copy Normalized Rows
+                </button>
+                <button
+                  className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
+                  disabled={!hasNormalizedRows}
+                  type="button"
+                  onClick={createEstimateFromTakeoff}
+                >
+                  Create New Estimate from Takeoff
+                </button>
+              </>
+            ) : null}
           </div>
         </div>
         {copyMessage ? (
@@ -1296,7 +1636,7 @@ export function TakeoffImportPage() {
           </p>
         ) : null}
 
-        {validatedRows.length > 0 ? (
+        {importMode === "takeoff" && validatedRows.length > 0 ? (
           <div className="mt-4 overflow-hidden rounded-lg border border-concrete-100">
             <table className="w-full border-collapse text-left text-sm">
               <thead className="bg-concrete-50">
@@ -1367,6 +1707,77 @@ export function TakeoffImportPage() {
                             {row.warnings.join("; ")}
                           </span>
                         </div>
+                      ) : (
+                        <span className="text-xs font-semibold text-durata-green">
+                          Ready
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : importMode === "existingEstimate" && existingEstimateRows.length > 0 ? (
+          <div className="mt-4 overflow-hidden rounded-lg border border-concrete-100">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-concrete-50">
+                <tr>
+                  <th className="border-b border-concrete-100 p-3">Scope / Item</th>
+                  <th className="border-b border-concrete-100 p-3">Qty</th>
+                  <th className="border-b border-concrete-100 p-3">Unit</th>
+                  <th className="border-b border-concrete-100 p-3">Labor</th>
+                  <th className="border-b border-concrete-100 p-3">Material</th>
+                  <th className="border-b border-concrete-100 p-3">Equipment</th>
+                  <th className="border-b border-concrete-100 p-3">Subcontractor</th>
+                  <th className="border-b border-concrete-100 p-3">Total Cost</th>
+                  <th className="border-b border-concrete-100 p-3">Sell Price</th>
+                  <th className="border-b border-concrete-100 p-3">Warnings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {existingEstimateRows.slice(0, 25).map((row) => (
+                  <tr
+                    key={row.id}
+                    className={row.warnings.length > 0 ? "bg-red-50" : ""}
+                  >
+                    <td className="border-b border-concrete-100 p-3 font-medium text-concrete-900">
+                      {row.scopeItem || "Unnamed item"}
+                      {row.notes ? (
+                        <p className="mt-1 text-xs font-normal text-concrete-500">
+                          {row.notes}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {row.quantity || "-"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {row.unit || "-"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.labor)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.material)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.equipment)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.subcontractor)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.totalCost)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      ${formatQuantity(row.sellPrice)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3">
+                      {row.warnings.length > 0 ? (
+                        <span className="text-xs font-semibold text-amber-700">
+                          {row.warnings.join("; ")}
+                        </span>
                       ) : (
                         <span className="text-xs font-semibold text-durata-green">
                           Ready
