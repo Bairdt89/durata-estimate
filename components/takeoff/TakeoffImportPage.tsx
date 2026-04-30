@@ -77,6 +77,7 @@ const assemblyTypeOptions = [
 ];
 
 const EXCEL_IMPORT_ENABLED = false;
+const TAKEOFF_TO_ESTIMATE_STORAGE_KEY = "durata_takeoff_to_estimate";
 
 const columnOptions: { key: ColumnKey; label: string }[] = [
   { key: "ignore", label: "Ignore" },
@@ -511,6 +512,50 @@ function groupRowsByAssembly(
   }));
 }
 
+function rowsForEstimateImport(groups: AssemblyGroup[]) {
+  return groups
+    .filter((group) =>
+      ["slab-on-grade", "continuous footing", "CIP wall"].includes(
+        group.assemblyType,
+      ),
+    )
+    .map((group) => {
+      const sourceItems = group.rows
+        .map((row) => [row.itemName, row.notes].filter(Boolean).join(": "))
+        .filter(Boolean);
+      const volumeCy =
+        group.assemblyType === "continuous footing" ? 0 : group.totalEffectiveCy;
+
+      return {
+        id: `takeoff-import-${group.assemblyType}`,
+        itemName: group.label,
+        assemblyType: group.assemblyType,
+        quantity:
+          group.totalSf || group.totalLf || volumeCy || group.totalEa,
+        unit: group.totalSf
+          ? "SF"
+          : group.totalLf
+            ? "LF"
+            : volumeCy
+              ? "CY"
+              : group.totalEa
+                ? "EA"
+                : "",
+        areaSf: group.totalSf,
+        lengthLf: group.totalLf,
+        volumeCy,
+        countEa: group.totalEa,
+        notes: [
+          `Imported from takeoff (${group.rows.length} rows)`,
+          sourceItems.length ? `Items: ${sourceItems.join("; ")}` : "",
+        ]
+          .filter(Boolean)
+          .join(" | "),
+        warnings: group.rows.flatMap((row) => row.warnings),
+      };
+    });
+}
+
 function numericValue(value: string) {
   const cleaned = value.replace(/[$,\s]/g, "");
   return Number.isFinite(Number(cleaned)) ? Number(cleaned) : 0;
@@ -798,7 +843,7 @@ function validateRows(
       quantity > 0 &&
       (quantity > average * 3 || quantity < average * 0.3)
     ) {
-      warnings.push("Check quantity – possible outlier");
+      warnings.push("Check quantity - possible outlier");
     }
 
     return {
@@ -922,6 +967,32 @@ export function TakeoffImportPage() {
       setCopyMessage("Normalized rows copied as CSV.");
     } catch {
       setCopyMessage("Clipboard copy failed. Select and copy from the preview.");
+    }
+  }
+
+  function createEstimateFromTakeoff() {
+    const rowsForEstimate = rowsForEstimateImport(assemblyGroups);
+
+    if (rowsForEstimate.length === 0) {
+      setCopyMessage(
+        "No slab-on-grade, continuous footing, or CIP wall rows are ready for estimate import.",
+      );
+      return;
+    }
+
+    try {
+      window.localStorage.setItem(
+        TAKEOFF_TO_ESTIMATE_STORAGE_KEY,
+        JSON.stringify({
+          createdAt: new Date().toISOString(),
+          rows: rowsForEstimate,
+        }),
+      );
+      window.location.assign("/estimate-builder");
+    } catch {
+      setCopyMessage(
+        "Could not prepare takeoff data for the estimate builder.",
+      );
     }
   }
 
@@ -1205,6 +1276,14 @@ export function TakeoffImportPage() {
               onClick={copyNormalizedRows}
             >
               Copy Normalized Rows
+            </button>
+            <button
+              className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
+              disabled={!hasNormalizedRows}
+              type="button"
+              onClick={createEstimateFromTakeoff}
+            >
+              Create New Estimate from Takeoff
             </button>
           </div>
         </div>

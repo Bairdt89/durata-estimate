@@ -1144,7 +1144,56 @@ export function EstimateBuilder() {
     const assembly = newAssembly(template, rates);
     const itemName = row.itemName?.trim();
     const notes = row.notes?.trim();
-    const countEa = row.countEa ?? 0;
+    const countEa = typeof row.countEa === "number" && Number.isFinite(row.countEa)
+      ? row.countEa
+      : 0;
+    const quantity = typeof row.quantity === "number" && Number.isFinite(row.quantity)
+      ? row.quantity
+      : 0;
+    const normalizedUnit = row.unit?.trim().toLowerCase() ?? "";
+    const rawAreaSf = typeof row.areaSf === "number" && Number.isFinite(row.areaSf)
+      ? row.areaSf
+      : 0;
+    const rawLengthLf = typeof row.lengthLf === "number" && Number.isFinite(row.lengthLf)
+      ? row.lengthLf
+      : 0;
+    const areaSf = rawAreaSf || (normalizedUnit === "sf" ? quantity : 0);
+    const lengthLf = rawLengthLf || (normalizedUnit === "lf" ? quantity : 0);
+    const volumeCy = typeof row.volumeCy === "number" && Number.isFinite(row.volumeCy)
+      ? row.volumeCy
+      : 0;
+    const mappedQuantities = {
+      ...assembly.quantityInputs,
+      concreteCy:
+        template.id === "slab-on-grade" || template.id === "cip-walls"
+          ? volumeCy
+          : assembly.quantityInputs.concreteCy,
+      squareFeet:
+        template.id === "slab-on-grade" || template.id === "cip-walls"
+          ? areaSf
+          : assembly.quantityInputs.squareFeet,
+      linearFeet:
+        template.id === "continuous-footings"
+          ? lengthLf
+          : assembly.quantityInputs.linearFeet,
+    };
+    const visibleQuantityFields = [...assembly.typicalQuantityFields];
+    const ensureVisibleQuantityField = (field: QuantityField) => {
+      if (!visibleQuantityFields.includes(field)) {
+        visibleQuantityFields.push(field);
+      }
+    };
+
+    if (template.id === "slab-on-grade") {
+      ensureVisibleQuantityField("squareFeet");
+    }
+    if (template.id === "continuous-footings") {
+      ensureVisibleQuantityField("linearFeet");
+    }
+    if (template.id === "cip-walls") {
+      ensureVisibleQuantityField("squareFeet");
+    }
+
     const nextAccessoryInputs = {
       ...assembly.accessoryInputs,
       dowelsCount: template.typicalAccessoryFields.includes("dowelsCount")
@@ -1156,27 +1205,41 @@ export function EstimateBuilder() {
       vaporBarrierSf:
         template.id === "slab-on-grade" &&
         template.typicalAccessoryFields.includes("vaporBarrierSf")
-          ? row.areaSf ?? 0
+          ? areaSf
           : assembly.accessoryInputs.vaporBarrierSf,
       weldedWireFabricSf:
         template.id === "slab-on-grade" &&
         template.typicalAccessoryFields.includes("weldedWireFabricSf")
-          ? row.areaSf ?? 0
+          ? areaSf
           : assembly.accessoryInputs.weldedWireFabricSf,
       curingCompoundSf:
         template.typicalAccessoryFields.includes("curingCompoundSf")
-          ? row.areaSf ?? 0
+          ? areaSf
           : assembly.accessoryInputs.curingCompoundSf,
     };
+    console.debug("Takeoff import mapped assembly", {
+      assemblyType: row.assemblyType,
+      templateId: template.id,
+      visibleInputs: {
+        squareFeet: visibleQuantityFields.includes("squareFeet")
+          ? mappedQuantities.squareFeet
+          : undefined,
+        linearFeet: visibleQuantityFields.includes("linearFeet")
+          ? mappedQuantities.linearFeet
+          : undefined,
+        concreteCy: visibleQuantityFields.includes("concreteCy")
+          ? mappedQuantities.concreteCy
+          : undefined,
+      },
+      sfMapped: mappedQuantities.squareFeet,
+      lfMapped: mappedQuantities.linearFeet,
+      cyCalculated: mappedQuantities.concreteCy,
+    });
     const importedAssembly = {
       ...assembly,
       name: [itemName || template.name, notes].filter(Boolean).join(" - "),
-      quantityInputs: {
-        ...assembly.quantityInputs,
-        concreteCy: row.volumeCy ?? 0,
-        squareFeet: row.areaSf ?? 0,
-        linearFeet: row.lengthLf ?? 0,
-      },
+      typicalQuantityFields: visibleQuantityFields,
+      quantityInputs: mappedQuantities,
       accessoryInputs: nextAccessoryInputs,
     };
 
@@ -1184,6 +1247,18 @@ export function EstimateBuilder() {
       ...importedAssembly,
       calculatedTotals: calculateAssemblyTotals(importedAssembly),
     };
+  }
+
+  function isStarterAssembly(assembly: Assembly, assemblyCount: number) {
+    return (
+      assemblyCount === 1 &&
+      assembly.templateId === assemblyTemplates[0].id &&
+      assembly.name === assemblyTemplates[0].name &&
+      assembly.quantityInputs.concreteCy === 0 &&
+      assembly.quantityInputs.rebarTons === 0 &&
+      assembly.quantityInputs.squareFeet === 0 &&
+      assembly.quantityInputs.linearFeet === 0
+    );
   }
 
   function addPendingTakeoffToEstimate() {
@@ -1198,7 +1273,11 @@ export function EstimateBuilder() {
       setHasUnsavedChanges(true);
       setEstimate((current) => ({
         ...current,
-        assemblies: [...current.assemblies, ...importedAssemblies],
+        assemblies:
+          current.assemblies.length === 1 &&
+          isStarterAssembly(current.assemblies[0], current.assemblies.length)
+            ? importedAssemblies
+            : [...current.assemblies, ...importedAssemblies],
       }));
       globalThis.localStorage?.removeItem(PENDING_TAKEOFF_STORAGE_KEY);
       setPendingTakeoffImport(null);
