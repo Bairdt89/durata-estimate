@@ -23,6 +23,13 @@ export function toSavedEstimate(estimate: Estimate): SavedEstimate {
   return {
     id: estimate.id,
     status: estimate.status,
+    submittedBidAmount: estimate.submittedBidAmount,
+    bidDate: estimate.bidDate,
+    gcCustomerName: estimate.gcCustomerName,
+    gcRiskLevel: estimate.gcRiskLevel,
+    competitorLowBidder: estimate.competitorLowBidder,
+    bidTrackingNotes: estimate.bidTrackingNotes,
+    followUpDate: estimate.followUpDate,
     projectName: estimate.projectName,
     location: estimate.location,
     date: estimate.date,

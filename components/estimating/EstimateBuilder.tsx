@@ -1,13 +1,30 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { FocusEvent } from "react";
 import {
   calculateAssemblyTotals,
   calculateEstimateTotals,
 } from "@/lib/calculations/estimate";
 import { ProposalPreview } from "@/components/proposal/ProposalPreview";
 import { assemblyTemplates } from "@/lib/data/assemblyTemplates";
-import { defaultRateLabels, defaultRateTable } from "@/lib/data/defaultRates";
+import {
+  additionalAccessoryLabels,
+  additionalAccessoryOptions,
+  additionalAccessoryUnits,
+  accessoryMaterialGroups,
+  accessoryMaterialLabels,
+  accessoryMaterialOptions,
+  accessoryMaterialUnits,
+  concreteAdditiveLabels,
+  concreteAdditiveOptions,
+  concreteMixLabels,
+  concreteMixOptions,
+  defaultRateLabels,
+  defaultRateTable,
+  fiberReinforcementLabels,
+  fiberReinforcementOptions,
+} from "@/lib/data/defaultRates";
 import {
   ESTIMATE_STORAGE_KEY,
   parseSavedEstimates,
@@ -16,20 +33,36 @@ import {
 } from "@/lib/storage/estimates";
 import type {
   AccessoryInputs,
+  AdditionalAccessoryKey,
+  AccessoryMaterialKey,
   AccessoryUnitCosts,
   Assembly,
   AssemblyTemplate,
   AssemblyUnitCosts,
+  BarSize,
+  ColumnFormOption,
+  ConcreteAdditiveKey,
+  ConcreteMixKey,
   CostCategory,
   DefaultRateTable,
   Estimate,
   EstimateStatus,
+  GcRiskLevel,
+  FiberReinforcementKey,
   PumpPricingMode,
   PricingMode,
+  PricingRegion,
   PumpTruckInputs,
+  QuantityCalcMode,
+  QuantityCalculator,
+  QuantityCalculatorInputs,
+  QuantityCalculatorModes,
+  QuantityCalculatorOverrides,
+  QuantityCalculatorWasteFactors,
   QuantityField,
   RiskFlag,
   SavedEstimate,
+  SlabReinforcementOption,
   SlabSubgradeInputs,
   TaxToggles,
 } from "@/types/estimate";
@@ -57,6 +90,15 @@ const estimateStatuses: EstimateStatus[] = [
   "Submitted",
   "Awarded",
   "Lost",
+  "No Bid",
+];
+
+const gcRiskLevels: GcRiskLevel[] = [
+  "Low Risk",
+  "Neutral",
+  "Moderate Risk",
+  "High Risk",
+  "Severe Risk",
 ];
 
 const blankQuantities = {
@@ -88,6 +130,84 @@ const blankSlabSubgradeInputs: SlabSubgradeInputs = {
   gradingPrepAllowance: 0,
   compactionProofRollEnabled: false,
   compactionProofRollAllowance: 0,
+};
+
+const blankQuantityCalculatorInputs: QuantityCalculatorInputs = {
+  footingWidthInches: 24,
+  footingDepthInches: 12,
+  continuousBarCount: 2,
+  footingBarSize: "#5",
+  stirrupTieSpacingInches: 0,
+  slabThicknessInches: 4,
+  slabReinforcementOption: "wwf",
+  expansionJointLf: 0,
+  pumpRequired: false,
+  finishingSf: 0,
+  wallHeightFeet: 8,
+  wallThicknessInches: 8,
+  verticalBarSpacingInches: 16,
+  horizontalBarSpacingInches: 16,
+  waterstopLf: 0,
+  pierColumnCount: 1,
+  diameterInches: 18,
+  pierColumnWidthInches: 18,
+  pierColumnDepthInches: 18,
+  pierColumnHeightFeet: 8,
+  verticalBarCount: 4,
+  columnBarSize: "#5",
+  tieSpacingInches: 12,
+  columnFormOption: "rectangular",
+};
+
+const blankQuantityCalculatorModes: QuantityCalculatorModes = {
+  concreteCy: "auto",
+  rebarTons: "auto",
+  squareFeet: "auto",
+  linearFeet: "auto",
+  formworkSf: "auto",
+  formworkLf: "auto",
+  vaporBarrierSf: "auto",
+  vaporBarrierRolls: "auto",
+  weldedWireFabricSf: "auto",
+  wwfSheets: "auto",
+  dowelsCount: "auto",
+  waterstopLf: "auto",
+  sawcutLf: "auto",
+  expansionJointLf: "auto",
+  curingCompoundSf: "auto",
+  slabBolstersLf: "auto",
+  pumpMobilizations: "auto",
+};
+
+const blankQuantityCalculatorOverrides: QuantityCalculatorOverrides = {
+  concreteCy: 0,
+  rebarTons: 0,
+  squareFeet: 0,
+  linearFeet: 0,
+  formworkSf: 0,
+  formworkLf: 0,
+  vaporBarrierSf: 0,
+  vaporBarrierRolls: 0,
+  weldedWireFabricSf: 0,
+  wwfSheets: 0,
+  dowelsCount: 0,
+  waterstopLf: 0,
+  sawcutLf: 0,
+  expansionJointLf: 0,
+  curingCompoundSf: 0,
+  slabBolstersLf: 0,
+  pumpMobilizations: 0,
+};
+
+const blankQuantityCalculatorWasteFactors: QuantityCalculatorWasteFactors = {};
+
+const rebarWeightPerFoot: Record<BarSize, number> = {
+  "#3": 0.376,
+  "#4": 0.668,
+  "#5": 1.043,
+  "#6": 1.502,
+  "#7": 2.044,
+  "#8": 2.67,
 };
 
 const defaultTaxToggles: TaxToggles = {
@@ -251,6 +371,12 @@ type ProjectQaSummary = {
   proposalReminders: string[];
 };
 
+type EstimatorChallengeSummary = {
+  whatCouldGoWrong: string[];
+  whatIsMissing: string[];
+  whereAreYouLight: string[];
+};
+
 type BidType = "Hard Bid" | "Negotiated" | "Design-Build" | "Budget / ROM";
 type BidCompetitiveness =
   | "Must Win"
@@ -278,7 +404,106 @@ type HistoricalBidPerformance = {
   count: number;
 };
 
+type SavedEstimatesDashboardSummary = {
+  total: number;
+  submitted: number;
+  awarded: number;
+  lost: number;
+  totalBidVolume: number;
+  awardedVolume: number;
+  winRate: number | null;
+};
+
+type PricingSourceTag =
+  | "regional price book"
+  | "imported supplier sheet"
+  | "default baseline"
+  | "manual override";
+
+type RegionalPriceRecord = {
+  region: PricingRegion;
+  supplier: string;
+  category: string;
+  itemName: string;
+  unit: string;
+  price: number;
+  sourceFileName: string;
+  effectiveDate: string;
+  dateImported: string;
+  notes: string;
+};
+
 const CALIBRATION_RECORD_STORAGE_KEY = "durata_calibration_records";
+const REGIONAL_PRICE_BOOK_STORAGE_KEY = "durata_regional_price_books";
+
+const pricingRegions: PricingRegion[] = [
+  "Lynchburg Area",
+  "Charlottesville Area",
+  "Roanoke Area",
+  "Danville Area",
+  "Shenandoah Valley Area",
+  "Richmond Area",
+  "Farmville Area",
+];
+
+const regionKeywords: Record<PricingRegion, string[]> = {
+  "Lynchburg Area": [
+    "lynchburg",
+    "bedford",
+    "amherst",
+    "campbell",
+    "appomattox",
+  ],
+  "Charlottesville Area": [
+    "charlottesville",
+    "albemarle",
+    "greene",
+    "nelson",
+    "fluvanna",
+    "louisa",
+  ],
+  "Roanoke Area": [
+    "roanoke",
+    "salem",
+    "botetourt",
+    "montgomery",
+    "christiansburg",
+    "blacksburg",
+  ],
+  "Danville Area": [
+    "danville",
+    "pittsylvania",
+    "martinsville",
+    "henry",
+    "halifax",
+  ],
+  "Shenandoah Valley Area": [
+    "harrisonburg",
+    "staunton",
+    "waynesboro",
+    "rockingham",
+    "augusta",
+    "shenandoah",
+    "winchester",
+    "frederick",
+  ],
+  "Richmond Area": [
+    "richmond",
+    "henrico",
+    "chesterfield",
+    "hanover",
+    "goochland",
+    "powhatan",
+    "petersburg",
+  ],
+  "Farmville Area": [
+    "farmville",
+    "prince edward",
+    "buckingham",
+    "cumberland",
+    "charlotte",
+  ],
+};
 
 const bidMarginGuidance: Record<
   BidType,
@@ -317,6 +542,42 @@ const bidCompetitivenessAdjustments: Record<
     target: 1.5,
     high: 2,
     label: "Shift up 1%–2%",
+  },
+};
+
+const gcRiskMarginAdjustments: Record<
+  GcRiskLevel,
+  { min: number; max: number; target: number; label: string }
+> = {
+  "Low Risk": {
+    min: 0,
+    max: 0,
+    target: 0,
+    label: "No GC risk adjustment",
+  },
+  Neutral: {
+    min: 0,
+    max: 0,
+    target: 0,
+    label: "No GC risk adjustment",
+  },
+  "Moderate Risk": {
+    min: 0.5,
+    max: 0.5,
+    target: 0.5,
+    label: "+0.5% suggested margin",
+  },
+  "High Risk": {
+    min: 1,
+    max: 1.5,
+    target: 1.25,
+    label: "+1% to +1.5% suggested margin",
+  },
+  "Severe Risk": {
+    min: 2,
+    max: 2.5,
+    target: 2.25,
+    label: "+2%+ suggested margin",
   },
 };
 
@@ -452,6 +713,27 @@ function unitCostsFromTemplate(
   };
 }
 
+function cloneQuantityCalculator(value?: Partial<QuantityCalculator>): QuantityCalculator {
+  return {
+    inputs: {
+      ...blankQuantityCalculatorInputs,
+      ...(value?.inputs ?? {}),
+    },
+    modes: {
+      ...blankQuantityCalculatorModes,
+      ...(value?.modes ?? {}),
+    },
+    overrides: {
+      ...blankQuantityCalculatorOverrides,
+      ...(value?.overrides ?? {}),
+    },
+    wasteFactors: {
+      ...blankQuantityCalculatorWasteFactors,
+      ...(value?.wasteFactors ?? {}),
+    },
+  };
+}
+
 function createClientId(prefix: string) {
   if (typeof document === "undefined") {
     return `${prefix}-draft`;
@@ -482,6 +764,12 @@ function newAssembly(
     typicalAccessoryFields: template.typicalAccessoryFields,
     defaultCostCategories: template.defaultCostCategories,
     commonRiskFlags: template.riskFlags,
+    selectedConcreteMix: "3000Psi",
+    selectedConcreteAdditives: [],
+    fiberIncluded: false,
+    selectedFiberType: "microSyntheticFiber",
+    fiberCostPerCy: rates.fiberReinforcementPrices.microSyntheticFiber,
+    quantityCalculator: cloneQuantityCalculator(),
     quantityInputs: { ...blankQuantities },
     accessoryInputs: { ...blankAccessories },
     slabSubgradeInputs: { ...blankSlabSubgradeInputs },
@@ -532,6 +820,13 @@ function applyTemplateToAssembly(
     typicalAccessoryFields: template.typicalAccessoryFields,
     defaultCostCategories: template.defaultCostCategories,
     commonRiskFlags: template.riskFlags,
+    selectedConcreteMix: assembly.selectedConcreteMix ?? "3000Psi",
+    selectedConcreteAdditives: assembly.selectedConcreteAdditives ?? [],
+    fiberIncluded: assembly.fiberIncluded ?? false,
+    selectedFiberType: assembly.selectedFiberType ?? "microSyntheticFiber",
+    fiberCostPerCy:
+      assembly.fiberCostPerCy ?? rates.fiberReinforcementPrices.microSyntheticFiber,
+    quantityCalculator: cloneQuantityCalculator(assembly.quantityCalculator),
     slabSubgradeInputs:
       template.id === "slab-on-grade"
         ? assembly.slabSubgradeInputs
@@ -569,8 +864,224 @@ function formatSavedDate(value?: string) {
   }).format(new Date(value));
 }
 
+function isPricingRegion(value: unknown): value is PricingRegion {
+  return typeof value === "string" && pricingRegions.includes(value as PricingRegion);
+}
+
+function detectPricingRegionFromJobsite(estimate: Pick<Estimate, "location" | "jobsiteAddress" | "city" | "county">) {
+  const text = [
+    estimate.location,
+    estimate.jobsiteAddress,
+    estimate.city,
+    estimate.county,
+  ]
+    .join(" ")
+    .toLowerCase();
+  const matches = pricingRegions.filter((region) =>
+    regionKeywords[region].some((keyword) =>
+      new RegExp(`\\b${escapeRegExp(keyword)}\\b`, "i").test(text),
+    ),
+  );
+
+  return {
+    matches,
+    region: matches[0] ?? "Lynchburg Area",
+    needsReview: matches.length > 1,
+    noMatch: matches.length === 0,
+  };
+}
+
+function parseRegionalPriceBook(value: string | null): RegionalPriceRecord[] {
+  if (!value) {
+    return [];
+  }
+
+  try {
+    const parsed = JSON.parse(value);
+
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+
+    return parsed.filter((record): record is RegionalPriceRecord => {
+      return (
+        record &&
+        typeof record === "object" &&
+        isPricingRegion(record.region) &&
+        typeof record.category === "string" &&
+        typeof record.itemName === "string" &&
+        typeof record.unit === "string" &&
+        typeof record.price === "number" &&
+        Number.isFinite(record.price)
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+function latestRegionalPrice(
+  priceBook: RegionalPriceRecord[],
+  region: PricingRegion,
+  category: string,
+  itemPatterns: RegExp[],
+  unitPatterns: RegExp[],
+) {
+  return priceBook
+    .filter((record) => {
+      const item = record.itemName.toLowerCase();
+      const unit = record.unit.toLowerCase();
+
+      return (
+        record.region === region &&
+        record.category === category &&
+        itemPatterns.some((pattern) => pattern.test(item)) &&
+        unitPatterns.some((pattern) => pattern.test(unit)) &&
+        record.price > 0
+      );
+    })
+    .sort((left, right) => right.dateImported.localeCompare(left.dateImported))[0];
+}
+
+function ratesFromRegionalPriceBook(
+  baselineRates: DefaultRateTable,
+  priceBook: RegionalPriceRecord[],
+  region: PricingRegion,
+) {
+  const nextRates: DefaultRateTable = {
+    ...baselineRates,
+    concreteMixPrices: { ...baselineRates.concreteMixPrices },
+    accessoryMaterialPrices: { ...baselineRates.accessoryMaterialPrices },
+    concreteAdditivePrices: { ...baselineRates.concreteAdditivePrices },
+    fiberReinforcementPrices: { ...baselineRates.fiberReinforcementPrices },
+    additionalAccessoryPrices: { ...baselineRates.additionalAccessoryPrices },
+  };
+  const sources: string[] = [];
+
+  const setFromRecord = (
+    label: string,
+    record: RegionalPriceRecord | undefined,
+    apply: (price: number) => void,
+  ) => {
+    if (!record) {
+      return;
+    }
+
+    apply(record.price);
+    sources.push(`${label}: ${record.itemName} (${record.sourceFileName || "price book"})`);
+  };
+
+  setFromRecord(
+    "3000 PSI concrete",
+    latestRegionalPrice(priceBook, region, "Concrete mix designs", [/3000|3,000/], [/cy|c\.?y\.?/]),
+    (price) => {
+      nextRates.concreteMixPrices["3000Psi"] = price;
+      nextRates.concretePerCy = price;
+    },
+  );
+  setFromRecord(
+    "3500 PSI concrete",
+    latestRegionalPrice(priceBook, region, "Concrete mix designs", [/3500|3,500/], [/cy|c\.?y\.?/]),
+    (price) => {
+      nextRates.concreteMixPrices["3500Psi"] = price;
+    },
+  );
+  setFromRecord(
+    "4000 PSI concrete",
+    latestRegionalPrice(priceBook, region, "Concrete mix designs", [/4000|4,000/], [/cy|c\.?y\.?/]),
+    (price) => {
+      nextRates.concreteMixPrices["4000Psi"] = price;
+    },
+  );
+  setFromRecord(
+    "Pump mobilization",
+    latestRegionalPrice(priceBook, region, "Pump trucks", [/pump|mobilization|mob/], [/ea|each|mob|allow/]),
+    (price) => {
+      nextRates.pumpMobilizationEach = price;
+    },
+  );
+  setFromRecord(
+    "Vapor barrier",
+    latestRegionalPrice(priceBook, region, "Vapor barrier", [/vapor|poly|stego|yellow guard/], [/sf/]),
+    (price) => {
+      nextRates.vaporBarrierPerSf = price;
+    },
+  );
+  setFromRecord(
+    "WWF",
+    latestRegionalPrice(priceBook, region, "Wire mesh", [/mesh|wwf|welded wire/], [/sf/]),
+    (price) => {
+      nextRates.weldedWireFabricPerSf = price;
+    },
+  );
+  setFromRecord(
+    "Rebar",
+    latestRegionalPrice(priceBook, region, "Rebar", [/rebar|bar/], [/ton/]),
+    (price) => {
+      nextRates.rebarPerTon = price;
+    },
+  );
+  setFromRecord(
+    "Sawcut",
+    latestRegionalPrice(priceBook, region, "Accessories", [/sawcut|saw cut/], [/lf/]),
+    (price) => {
+      nextRates.sawcutPerLf = price;
+      nextRates.additionalAccessoryPrices.sawcut = price;
+    },
+  );
+  setFromRecord(
+    "Waterstop",
+    latestRegionalPrice(priceBook, region, "Accessories", [/waterstop|water stop/], [/lf/]),
+    (price) => {
+      nextRates.waterstopPerLf = price;
+      nextRates.additionalAccessoryPrices.waterstop = price;
+    },
+  );
+
+  return { rates: nextRates, sources };
+}
+
 function numberValue(value: string) {
-  return Number.isFinite(Number(value)) ? Number(value) : 0;
+  const parsedValue = Number(value);
+
+  return Number.isFinite(parsedValue) ? Math.max(0, parsedValue) : 0;
+}
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function accessoryMaterialPerSf(material: AccessoryMaterialKey, price: number) {
+  const sfByMaterial: Partial<Record<AccessoryMaterialKey, number>> = {
+    mesh6x6W14: 50,
+    mesh6x6W21: 50,
+    mesh6x6W29: 50,
+    mesh4x4W4: 50,
+    poly6Mil20x100: 2000,
+    poly10Mil20x100: 2000,
+    yellowGuard10Mil14x210: 2940,
+    yellowGuard15Mil14x140: 1960,
+    stego10Mil14x210: 2940,
+    stego15Mil14x140: 1960,
+  };
+  const squareFeet = sfByMaterial[material];
+
+  return squareFeet ? price / squareFeet : null;
+}
+
+function accessoryMaterialTarget(material: AccessoryMaterialKey) {
+  if (accessoryMaterialGroups[material] === "Wire mesh") {
+    return "weldedWireFabricPerSf" as const;
+  }
+
+  if (
+    accessoryMaterialGroups[material] === "Vapor barrier / poly" &&
+    material !== "stegoTape4x180"
+  ) {
+    return "vaporBarrierPerSf" as const;
+  }
+
+  return null;
 }
 
 function parseCsv(text: string) {
@@ -779,11 +1290,24 @@ function createEstimate({
   return {
     id: estimateId,
     status: "Draft",
+    submittedBidAmount: 0,
+    bidDate: "",
+    gcCustomerName: "",
+    gcRiskLevel: "Neutral",
+    competitorLowBidder: "",
+    bidTrackingNotes: "",
+    followUpDate: "",
     createdAt: now,
     updatedAt: now,
     defaultRates: defaultRateTable,
     projectName: "Durata Phase 1 Estimate",
     location: "",
+    jobsiteAddress: "",
+    city: "",
+    county: "",
+    state: "VA",
+    detectedPricingRegion: "Lynchburg Area",
+    manualPricingRegionOverride: "",
     date: today,
     preparedFor: "",
     proposalNumber: "",
@@ -804,7 +1328,7 @@ function createEstimate({
     taxRatePercent: 6,
     overheadPercent: 10,
     profitPercent: 12,
-    pumpPricingMode: "project",
+    pumpPricingMode: "assembly",
     projectPourCount: 1,
     projectPumpTruckInputs: {
       mobilizations: 0,
@@ -833,6 +1357,14 @@ function isEstimateStatus(value: unknown): value is EstimateStatus {
   return estimateStatuses.includes(value as EstimateStatus);
 }
 
+function isGcRiskLevel(value: unknown): value is GcRiskLevel {
+  return gcRiskLevels.includes(value as GcRiskLevel);
+}
+
+function isConcreteMixKey(value: unknown): value is ConcreteMixKey {
+  return concreteMixOptions.includes(value as ConcreteMixKey);
+}
+
 function isTermsVersion(value: unknown): value is Estimate["termsVersion"] {
   return value === "standard" || value === "fullProtective";
 }
@@ -844,11 +1376,48 @@ function normalizeEstimate(value: unknown): Estimate | null {
 
   const raw = value as Partial<Estimate>;
   const fallback = createEstimate();
+  const rawDefaultRates: Partial<DefaultRateTable> =
+    raw.defaultRates && typeof raw.defaultRates === "object"
+      ? raw.defaultRates
+      : {};
   const defaultRates = {
     ...defaultRateTable,
-    ...(raw.defaultRates && typeof raw.defaultRates === "object"
-      ? raw.defaultRates
-      : {}),
+    ...rawDefaultRates,
+    concreteMixPrices: {
+      ...defaultRateTable.concreteMixPrices,
+      ...(rawDefaultRates.concreteMixPrices &&
+      typeof rawDefaultRates.concreteMixPrices === "object"
+        ? rawDefaultRates.concreteMixPrices
+        : {}),
+    },
+    accessoryMaterialPrices: {
+      ...defaultRateTable.accessoryMaterialPrices,
+      ...(rawDefaultRates.accessoryMaterialPrices &&
+      typeof rawDefaultRates.accessoryMaterialPrices === "object"
+        ? rawDefaultRates.accessoryMaterialPrices
+        : {}),
+    },
+    concreteAdditivePrices: {
+      ...defaultRateTable.concreteAdditivePrices,
+      ...(rawDefaultRates.concreteAdditivePrices &&
+      typeof rawDefaultRates.concreteAdditivePrices === "object"
+        ? rawDefaultRates.concreteAdditivePrices
+        : {}),
+    },
+    fiberReinforcementPrices: {
+      ...defaultRateTable.fiberReinforcementPrices,
+      ...(rawDefaultRates.fiberReinforcementPrices &&
+      typeof rawDefaultRates.fiberReinforcementPrices === "object"
+        ? rawDefaultRates.fiberReinforcementPrices
+        : {}),
+    },
+    additionalAccessoryPrices: {
+      ...defaultRateTable.additionalAccessoryPrices,
+      ...(rawDefaultRates.additionalAccessoryPrices &&
+      typeof rawDefaultRates.additionalAccessoryPrices === "object"
+        ? rawDefaultRates.additionalAccessoryPrices
+        : {}),
+    },
   };
 
   return {
@@ -856,6 +1425,21 @@ function normalizeEstimate(value: unknown): Estimate | null {
     ...raw,
     id: typeof raw.id === "string" && raw.id ? raw.id : fallback.id,
     status: isEstimateStatus(raw.status) ? raw.status : "Draft",
+    submittedBidAmount:
+      typeof raw.submittedBidAmount === "number" ? raw.submittedBidAmount : 0,
+    bidDate: typeof raw.bidDate === "string" ? raw.bidDate : "",
+    gcCustomerName:
+      typeof raw.gcCustomerName === "string"
+        ? raw.gcCustomerName
+        : typeof raw.preparedFor === "string"
+          ? raw.preparedFor
+          : "",
+    gcRiskLevel: isGcRiskLevel(raw.gcRiskLevel) ? raw.gcRiskLevel : "Neutral",
+    competitorLowBidder:
+      typeof raw.competitorLowBidder === "string" ? raw.competitorLowBidder : "",
+    bidTrackingNotes:
+      typeof raw.bidTrackingNotes === "string" ? raw.bidTrackingNotes : "",
+    followUpDate: typeof raw.followUpDate === "string" ? raw.followUpDate : "",
     createdAt:
       typeof raw.createdAt === "string" && raw.createdAt
         ? raw.createdAt
@@ -868,6 +1452,16 @@ function normalizeEstimate(value: unknown): Estimate | null {
     projectName:
       typeof raw.projectName === "string" ? raw.projectName : fallback.projectName,
     location: typeof raw.location === "string" ? raw.location : "",
+    jobsiteAddress: typeof raw.jobsiteAddress === "string" ? raw.jobsiteAddress : "",
+    city: typeof raw.city === "string" ? raw.city : "",
+    county: typeof raw.county === "string" ? raw.county : "",
+    state: typeof raw.state === "string" ? raw.state : "VA",
+    detectedPricingRegion: isPricingRegion(raw.detectedPricingRegion)
+      ? raw.detectedPricingRegion
+      : "Lynchburg Area",
+    manualPricingRegionOverride: isPricingRegion(raw.manualPricingRegionOverride)
+      ? raw.manualPricingRegionOverride
+      : "",
     date: typeof raw.date === "string" ? raw.date : "",
     termsVersion: isTermsVersion(raw.termsVersion)
       ? raw.termsVersion
@@ -880,10 +1474,44 @@ function normalizeEstimate(value: unknown): Estimate | null {
         : {}),
     },
     assemblies: Array.isArray(raw.assemblies)
-      ? raw.assemblies.map((assembly) => ({
-          ...assembly,
-          calculatedTotals: calculateAssemblyTotals(assembly),
-        }))
+      ? raw.assemblies.map((assembly) => {
+          const selectedConcreteMix = isConcreteMixKey(
+            (assembly as Partial<Assembly>).selectedConcreteMix,
+          )
+            ? (assembly as Partial<Assembly>).selectedConcreteMix
+            : "3000Psi";
+          const selectedFiberType = fiberReinforcementOptions.includes(
+            (assembly as Partial<Assembly>).selectedFiberType as FiberReinforcementKey,
+          )
+            ? (assembly as Partial<Assembly>).selectedFiberType
+            : "microSyntheticFiber";
+          const normalizedAssembly = {
+            ...assembly,
+            selectedConcreteMix,
+            selectedConcreteAdditives: Array.isArray(
+              (assembly as Partial<Assembly>).selectedConcreteAdditives,
+            )
+              ? (assembly as Partial<Assembly>)
+                  .selectedConcreteAdditives?.filter((item) =>
+                    concreteAdditiveOptions.includes(item),
+                  ) ?? []
+              : [],
+            fiberIncluded: Boolean((assembly as Partial<Assembly>).fiberIncluded),
+            selectedFiberType,
+            fiberCostPerCy:
+              typeof (assembly as Partial<Assembly>).fiberCostPerCy === "number"
+                ? (assembly as Partial<Assembly>).fiberCostPerCy
+                : defaultRates.fiberReinforcementPrices.microSyntheticFiber,
+            quantityCalculator: cloneQuantityCalculator(
+              (assembly as Partial<Assembly>).quantityCalculator,
+            ),
+          } as Assembly;
+
+          return {
+            ...normalizedAssembly,
+            calculatedTotals: calculateAssemblyTotals(normalizedAssembly),
+          };
+        })
       : fallback.assemblies,
     riskFlags: Array.isArray(raw.riskFlags) ? raw.riskFlags : fallback.riskFlags,
     costs: {
@@ -912,6 +1540,26 @@ function isImportedTakeoffAssembly(assembly: Assembly) {
   return assembly.name.includes("Imported from takeoff");
 }
 
+function hasAssemblyMajorQuantity(assembly: Assembly) {
+  return assembly.typicalQuantityFields.some(
+    (field) => assembly.quantityInputs[field] > 0,
+  );
+}
+
+function hasAssemblyEnteredValues(assembly: Assembly) {
+  return (
+    Object.values(assembly.quantityInputs).some((value) => value > 0) ||
+    Object.values(assembly.accessoryInputs).some((value) => value > 0) ||
+    assembly.unitCosts.concretePerCy > 0 ||
+    assembly.unitCosts.rebarPerTon > 0 ||
+    assembly.unitCosts.laborRatePerHour > 0 ||
+    assembly.unitCosts.laborHoursPerCy > 0 ||
+    assembly.unitCosts.equipment > 0 ||
+    assembly.unitCosts.subcontractor > 0 ||
+    assembly.pumpTruckInputs.mobilizations > 0
+  );
+}
+
 function hasProjectPumpCoverage(estimate: Estimate) {
   if (estimate.pumpPricingMode !== "project") {
     return false;
@@ -924,6 +1572,30 @@ function hasProjectPumpCoverage(estimate: Estimate) {
   return mobilizations > 0 && estimate.projectPumpTruckInputs.costPerMobilization > 0;
 }
 
+function hasZeroWasteFactorApplied(assembly: Assembly) {
+  const calculator = cloneQuantityCalculator(assembly.quantityCalculator);
+  const relevantKeys: QuantityCalculatorResultKey[] = [
+    "concreteCy",
+    "rebarTons",
+    "vaporBarrierSf",
+    "weldedWireFabricSf",
+    "sawcutLf",
+    "expansionJointLf",
+    "curingCompoundSf",
+    "waterstopLf",
+    "dowelsCount",
+    "formworkLf",
+    "formworkSf",
+  ];
+
+  return calculateQuantityCalculatorResults(assembly).some(
+    (result) =>
+      relevantKeys.includes(result.key) &&
+      result.baseValue > 0 &&
+      calculatorWasteFactor(assembly, calculator, result.key) === 0,
+  );
+}
+
 function getAssemblyGuardrails(
   assembly: Assembly,
   projectPumpCovered: boolean,
@@ -932,6 +1604,10 @@ function getAssemblyGuardrails(
   const noAccessories = assembly.calculatedTotals.accessoriesCost <= 0;
   const noPump = assembly.calculatedTotals.pumpTruckCost <= 0 && !projectPumpCovered;
   const noLabor = assembly.calculatedTotals.laborCost <= 0;
+  const concreteCy = assembly.quantityInputs.concreteCy;
+  const laborHoursPerCy = assembly.unitCosts.laborHoursPerCy;
+  const rebarLbsPerCy =
+    concreteCy > 0 ? (assembly.quantityInputs.rebarTons * 2000) / concreteCy : null;
 
   if (noAccessories && noPump && noLabor) {
     warnings.push({
@@ -955,6 +1631,53 @@ function getAssemblyGuardrails(
     warnings.push({
       id: "slab-accessories",
       message: "Slab may be missing vapor barrier or curing",
+    });
+  }
+
+  if (concreteCy > 0 && assembly.pricingMode === "selfPerform") {
+    if (laborHoursPerCy < 1.5) {
+      warnings.push({
+        id: "labor-hours-low",
+        message: "Labor appears undercarried for this scope",
+      });
+    } else if (laborHoursPerCy > 3) {
+      warnings.push({
+        id: "labor-hours-high",
+        message: "Labor hours appear high",
+      });
+    }
+  }
+
+  if (rebarLbsPerCy !== null && assembly.quantityInputs.rebarTons > 0) {
+    if (rebarLbsPerCy < 20) {
+      warnings.push({
+        id: "rebar-low",
+        message: "Rebar quantity may be low",
+      });
+    } else if (rebarLbsPerCy > 60) {
+      warnings.push({
+        id: "rebar-high",
+        message: "Rebar quantity may be high",
+      });
+    }
+  }
+
+  if (hasZeroWasteFactorApplied(assembly)) {
+    warnings.push({
+      id: "no-waste-factor",
+      message: "No waste factor applied",
+    });
+  }
+
+  if (
+    (assembly.templateId.includes("footing") ||
+      assembly.templateId.includes("wall")) &&
+    assembly.calculatedTotals.equipmentCost <= 0 &&
+    assembly.calculatedTotals.subcontractorCost <= 0
+  ) {
+    warnings.push({
+      id: "formwork-missing",
+      message: "Formwork may not be fully carried",
     });
   }
 
@@ -1018,6 +1741,42 @@ function getProjectQaSummary(
     missingCoreCosts,
     checkedRiskItems,
     proposalReminders: Array.from(new Set(proposalReminders)),
+  };
+}
+
+function getEstimatorChallengeSummary(
+  assemblies: Assembly[],
+  assemblyGuardrails: Record<string, GuardrailWarning[]>,
+  projectQaSummary: ProjectQaSummary,
+): EstimatorChallengeSummary {
+  const allWarnings = assemblies.flatMap((assembly) =>
+    (assemblyGuardrails[assembly.id] ?? []).map((warning) => ({
+      assemblyName: assembly.name,
+      warning,
+    })),
+  );
+  const whatCouldGoWrong = [
+    ...projectQaSummary.checkedRiskItems.map(
+      (item) => `${item} could affect schedule, access, or cost.`,
+    ),
+    ...allWarnings
+      .filter(({ warning }) => /pump|formwork|slab|waste/i.test(warning.message))
+      .map(({ assemblyName, warning }) => `${assemblyName}: ${warning.message}`),
+  ];
+  const whatIsMissing = [
+    ...projectQaSummary.missingCoreCosts,
+    ...allWarnings
+      .filter(({ warning }) => /missing|incomplete|not fully carried/i.test(warning.message))
+      .map(({ assemblyName, warning }) => `${assemblyName}: ${warning.message}`),
+  ];
+  const whereAreYouLight = allWarnings
+    .filter(({ warning }) => /undercarried|low|appears low|quantity may be low/i.test(warning.message))
+    .map(({ assemblyName, warning }) => `${assemblyName}: ${warning.message}`);
+
+  return {
+    whatCouldGoWrong: Array.from(new Set(whatCouldGoWrong)),
+    whatIsMissing: Array.from(new Set(whatIsMissing)),
+    whereAreYouLight: Array.from(new Set(whereAreYouLight)),
   };
 }
 
@@ -1220,6 +1979,44 @@ function average(values: number[]) {
   return values.reduce((total, value) => total + value, 0) / values.length;
 }
 
+function costSourceTag(
+  value: number,
+  defaultValue: number,
+  defaultSource: PricingSourceTag,
+): PricingSourceTag {
+  return Math.abs(value - defaultValue) > 0.005 ? "manual override" : defaultSource;
+}
+
+function getSavedEstimatesDashboardSummary(
+  savedEstimates: SavedEstimate[],
+): SavedEstimatesDashboardSummary {
+  const submittedStatuses: EstimateStatus[] = ["Submitted", "Awarded", "Lost"];
+  const submittedRecords = savedEstimates.filter((item) =>
+    submittedStatuses.includes(item.status),
+  );
+  const awardedRecords = savedEstimates.filter((item) => item.status === "Awarded");
+  const lostRecords = savedEstimates.filter((item) => item.status === "Lost");
+  const totalBidVolume = submittedRecords.reduce(
+    (total, item) => total + Math.max(0, item.submittedBidAmount || 0),
+    0,
+  );
+  const awardedVolume = awardedRecords.reduce(
+    (total, item) => total + Math.max(0, item.submittedBidAmount || 0),
+    0,
+  );
+  const decidedCount = awardedRecords.length + lostRecords.length;
+
+  return {
+    total: savedEstimates.length,
+    submitted: submittedRecords.length,
+    awarded: awardedRecords.length,
+    lost: lostRecords.length,
+    totalBidVolume,
+    awardedVolume,
+    winRate: decidedCount > 0 ? (awardedRecords.length / decidedCount) * 100 : null,
+  };
+}
+
 function estimateSnapshot(estimate: Estimate, rates: DefaultRateTable) {
   return JSON.stringify({
     ...estimate,
@@ -1234,6 +2031,9 @@ export function EstimateBuilder() {
   );
   const [showProposal, setShowProposal] = useState(false);
   const [savedEstimates, setSavedEstimates] = useState<SavedEstimate[]>([]);
+  const [regionalPriceBook, setRegionalPriceBook] = useState<RegionalPriceRecord[]>([]);
+  const [regionalPricingMessage, setRegionalPricingMessage] = useState("");
+  const [regionalAssemblyPrompt, setRegionalAssemblyPrompt] = useState(false);
   const [calibrationRecords, setCalibrationRecords] = useState<
     CalibrationRecord[]
   >([]);
@@ -1244,11 +2044,24 @@ export function EstimateBuilder() {
   const [pendingTakeoffImport, setPendingTakeoffImport] =
     useState<PendingTakeoffImport | null>(null);
   const [takeoffImportMessage, setTakeoffImportMessage] = useState("");
+  const [marginActionMessage, setMarginActionMessage] = useState("");
   const [unlockAllImportedQuantities, setUnlockAllImportedQuantities] =
     useState(false);
+  const [quickEntryMode, setQuickEntryMode] = useState(false);
   const [unlockedImportedAssemblies, setUnlockedImportedAssemblies] = useState<
     Record<string, boolean>
   >({});
+  const [collapsedAssemblies, setCollapsedAssemblies] = useState<
+    Record<string, boolean>
+  >({});
+  const [openEstimateSections, setOpenEstimateSections] = useState({
+    projectInfo: true,
+    savedEstimates: false,
+    regionalPricing: false,
+    bidStrategy: true,
+    qaRisk: false,
+    assemblies: true,
+  });
   const [lowPriceThresholds, setLowPriceThresholds] = useState({
     perSf: 8,
     perCy: 450,
@@ -1256,12 +2069,65 @@ export function EstimateBuilder() {
   const [bidType, setBidType] = useState<BidType>("Hard Bid");
   const [bidCompetitiveness, setBidCompetitiveness] =
     useState<BidCompetitiveness>("Standard");
+  const [manualBaseBidMargin, setManualBaseBidMargin] = useState(
+    bidMarginGuidance["Hard Bid"].midpoint,
+  );
+  const [manualRiskFactorMargin, setManualRiskFactorMargin] = useState(0);
+  const [manualGcRiskMargin, setManualGcRiskMargin] = useState(
+    gcRiskMarginAdjustments.Neutral.target,
+  );
+  const [manualCompetitivenessMargin, setManualCompetitivenessMargin] =
+    useState(bidCompetitivenessAdjustments.Standard.target);
+  const [manualFinalTargetMargin, setManualFinalTargetMargin] = useState(
+    bidMarginGuidance["Hard Bid"].midpoint,
+  );
   const [estimate, setEstimate] = useState<Estimate>(() => createEstimate());
+  const previousPricingRegionRef = useRef<PricingRegion>(
+    estimate.manualPricingRegionOverride || estimate.detectedPricingRegion,
+  );
 
   const currentSnapshot = useMemo(
     () => estimateSnapshot(estimate, rates),
     [estimate, rates],
   );
+  const detectedPricingRegion = useMemo(
+    () => detectPricingRegionFromJobsite(estimate),
+    [estimate.location, estimate.jobsiteAddress, estimate.city, estimate.county],
+  );
+  const selectedPricingRegion =
+    estimate.manualPricingRegionOverride || detectedPricingRegion.region;
+  const pricingRegionStatus = estimate.manualPricingRegionOverride
+    ? "confirmed"
+    : detectedPricingRegion.noMatch
+      ? "missing"
+      : detectedPricingRegion.needsReview
+        ? "review"
+        : "confirmed";
+  const pricingRegionStatusClass =
+    pricingRegionStatus === "confirmed"
+      ? "border-durata-green/30 bg-durata-green/10 text-durata-green"
+      : pricingRegionStatus === "review"
+        ? "border-amber-200 bg-amber-50 text-amber-800"
+        : "border-red-200 bg-red-50 text-red-700";
+  const pricingRegionStatusLabel =
+    pricingRegionStatus === "confirmed"
+      ? "Confirmed"
+      : pricingRegionStatus === "review"
+        ? "Needs review"
+        : "No region detected";
+  const regionalPriceDefaults = useMemo(
+    () =>
+      ratesFromRegionalPriceBook(
+        defaultRateTable,
+        regionalPriceBook,
+        selectedPricingRegion,
+      ),
+    [regionalPriceBook, selectedPricingRegion],
+  );
+  const defaultPricingSourceTag: PricingSourceTag =
+    regionalPriceDefaults.sources.length > 0
+      ? "regional price book"
+      : "default baseline";
 
   useEffect(() => {
     const now = clientTimestamp();
@@ -1313,6 +2179,16 @@ export function EstimateBuilder() {
     } catch {
       setCalibrationRecords([]);
     }
+
+    try {
+      setRegionalPriceBook(
+        parseRegionalPriceBook(
+          globalThis.localStorage?.getItem(REGIONAL_PRICE_BOOK_STORAGE_KEY) ?? null,
+        ),
+      );
+    } catch {
+      setRegionalPriceBook([]);
+    }
   }, []);
 
   useEffect(() => {
@@ -1337,6 +2213,59 @@ export function EstimateBuilder() {
 
     setHasUnsavedChanges(currentSnapshot !== lastSavedSnapshot);
   }, [currentSnapshot, lastSavedSnapshot]);
+
+  useEffect(() => {
+    setEstimate((current) => {
+      const nextRegion =
+        current.manualPricingRegionOverride || detectedPricingRegion.region;
+
+      if (current.detectedPricingRegion === nextRegion) {
+        return current;
+      }
+
+      return {
+        ...current,
+        detectedPricingRegion: nextRegion,
+      };
+    });
+  }, [detectedPricingRegion.region]);
+
+  useEffect(() => {
+    if (!storageReady) {
+      return;
+    }
+
+    const nextRates = regionalPriceDefaults.rates;
+
+    setRates(nextRates);
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: nextRates,
+      detectedPricingRegion: selectedPricingRegion,
+    }));
+    setRegionalPricingMessage(
+      regionalPriceDefaults.sources.length > 0
+        ? `Using ${selectedPricingRegion} price book. ${regionalPriceDefaults.sources.length} regional price(s) applied to defaults.`
+        : "No regional price found. Using baseline default.",
+    );
+
+    const regionChanged = previousPricingRegionRef.current !== selectedPricingRegion;
+    const assembliesHaveValues = estimate.assemblies.some(hasAssemblyEnteredValues);
+
+    if (
+      regionChanged &&
+      assembliesHaveValues
+    ) {
+      setRegionalAssemblyPrompt(true);
+    }
+
+    previousPricingRegionRef.current = selectedPricingRegion;
+  }, [
+    estimate.assemblies,
+    regionalPriceDefaults,
+    selectedPricingRegion,
+    storageReady,
+  ]);
 
   useEffect(() => {
     if (!hasUnsavedChanges) {
@@ -1446,6 +2375,19 @@ export function EstimateBuilder() {
       totalConcreteCy,
     ],
   );
+  const estimatorChallengeSummary = useMemo(
+    () =>
+      getEstimatorChallengeSummary(
+        assembliesWithTotals,
+        assemblyGuardrails,
+        projectQaSummary,
+      ),
+    [assembliesWithTotals, assemblyGuardrails, projectQaSummary],
+  );
+  const savedEstimateSummary = useMemo(
+    () => getSavedEstimatesDashboardSummary(savedEstimates),
+    [savedEstimates],
+  );
   const selectedBidGuidance = bidMarginGuidance[bidType];
   const historicalBidPerformance = useMemo(
     () => getHistoricalBidPerformance(calibrationRecords, bidType),
@@ -1469,12 +2411,27 @@ export function EstimateBuilder() {
     (total, adjustment) => total + adjustment.adjustment,
     0,
   );
+  const gcRiskAdjustment = gcRiskMarginAdjustments[estimate.gcRiskLevel];
+  const competitivenessAdjustment =
+    bidCompetitivenessAdjustments[bidCompetitiveness];
+  const calculatedManualFinalTargetMargin = Math.max(
+    0,
+    manualBaseBidMargin +
+      manualRiskFactorMargin +
+      manualGcRiskMargin +
+      manualCompetitivenessMargin,
+  );
   const riskAdjustedBidGuidance = {
     min: selectedBidGuidance.min + totalRiskMarginAdjustment,
     max: selectedBidGuidance.max + totalRiskMarginAdjustment,
     midpoint: selectedBidGuidance.midpoint + totalRiskMarginAdjustment,
   };
   const effectiveBidGuidance = historicalMarginGuidance ?? riskAdjustedBidGuidance;
+  const gcRiskAdjustedBidGuidance = {
+    min: effectiveBidGuidance.min + gcRiskAdjustment.min,
+    max: effectiveBidGuidance.max + gcRiskAdjustment.max,
+    midpoint: effectiveBidGuidance.midpoint + gcRiskAdjustment.target,
+  };
   const historicalMarginComparison =
     !hasHistoricalMarginGuidance
       ? ""
@@ -1483,29 +2440,33 @@ export function EstimateBuilder() {
         : estimateTotals.grossMarginPercent < effectiveBidGuidance.min
           ? "Below your historical range - verify scope/risk coverage"
           : "Within historical range";
+  const competitivenessAdjustedBidGuidance = {
+    low: Math.max(
+      0,
+      gcRiskAdjustedBidGuidance.min + competitivenessAdjustment.low,
+    ),
+    target: Math.max(
+      0,
+      gcRiskAdjustedBidGuidance.midpoint + competitivenessAdjustment.target,
+    ),
+    high: Math.max(
+      0,
+      gcRiskAdjustedBidGuidance.max + competitivenessAdjustment.high,
+    ),
+  };
   const recommendedBidRange = {
     low: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      effectiveBidGuidance.min,
+      competitivenessAdjustedBidGuidance.low,
     ),
     target: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      effectiveBidGuidance.midpoint,
+      competitivenessAdjustedBidGuidance.target,
     ),
     high: bidAmountForGrossMargin(
       estimateTotals.totalCost,
-      effectiveBidGuidance.max,
+      competitivenessAdjustedBidGuidance.high,
     ),
-  };
-  const competitivenessAdjustment =
-    bidCompetitivenessAdjustments[bidCompetitiveness];
-  const competitivenessAdjustedBidGuidance = {
-    low: Math.max(0, riskAdjustedBidGuidance.min + competitivenessAdjustment.low),
-    target: Math.max(
-      0,
-      riskAdjustedBidGuidance.midpoint + competitivenessAdjustment.target,
-    ),
-    high: Math.max(0, riskAdjustedBidGuidance.max + competitivenessAdjustment.high),
   };
   const competitivenessAdjustedBidRange = {
     low: bidAmountForGrossMargin(
@@ -1521,6 +2482,33 @@ export function EstimateBuilder() {
       competitivenessAdjustedBidGuidance.high,
     ),
   };
+
+  useEffect(() => {
+    const nextBaseMargin = selectedBidGuidance.midpoint;
+    const nextRiskMargin = totalRiskMarginAdjustment;
+    const nextGcRiskMargin = gcRiskAdjustment.target;
+    const nextCompetitivenessMargin = competitivenessAdjustment.target;
+
+    setManualBaseBidMargin(nextBaseMargin);
+    setManualRiskFactorMargin(nextRiskMargin);
+    setManualGcRiskMargin(nextGcRiskMargin);
+    setManualCompetitivenessMargin(nextCompetitivenessMargin);
+    setManualFinalTargetMargin(
+      Math.max(
+        0,
+        nextBaseMargin +
+          nextRiskMargin +
+          nextGcRiskMargin +
+          nextCompetitivenessMargin,
+      ),
+    );
+  }, [
+    competitivenessAdjustment.target,
+    gcRiskAdjustment.target,
+    selectedBidGuidance.midpoint,
+    totalRiskMarginAdjustment,
+  ]);
+
   const bidMarginMessage =
     estimateTotals.grossMarginPercent < effectiveBidGuidance.min
       ? hasHistoricalMarginGuidance
@@ -1571,11 +2559,81 @@ export function EstimateBuilder() {
     .sort((left, right) => right.percent - left.percent)
     .slice(0, 2);
 
+  function updateManualBaseBidMargin(value: string) {
+    const nextValue = numberValue(value);
+
+    setManualBaseBidMargin(nextValue);
+    setManualFinalTargetMargin(
+      Math.max(
+        0,
+        nextValue +
+          manualRiskFactorMargin +
+          manualGcRiskMargin +
+          manualCompetitivenessMargin,
+      ),
+    );
+  }
+
+  function updateManualRiskFactorMargin(value: string) {
+    const nextValue = numberValue(value);
+
+    setManualRiskFactorMargin(nextValue);
+    setManualFinalTargetMargin(
+      Math.max(
+        0,
+        manualBaseBidMargin +
+          nextValue +
+          manualGcRiskMargin +
+          manualCompetitivenessMargin,
+      ),
+    );
+  }
+
+  function updateManualGcRiskMargin(value: string) {
+    const nextValue = numberValue(value);
+
+    setManualGcRiskMargin(nextValue);
+    setManualFinalTargetMargin(
+      Math.max(
+        0,
+        manualBaseBidMargin +
+          manualRiskFactorMargin +
+          nextValue +
+          manualCompetitivenessMargin,
+      ),
+    );
+  }
+
+  function updateManualCompetitivenessMargin(value: string) {
+    const nextValue = Number(value);
+    const safeValue = Number.isFinite(nextValue) ? nextValue : 0;
+
+    setManualCompetitivenessMargin(safeValue);
+    setManualFinalTargetMargin(
+      Math.max(
+        0,
+        manualBaseBidMargin +
+          manualRiskFactorMargin +
+          manualGcRiskMargin +
+          safeValue,
+      ),
+    );
+  }
+
+  function resetManualFinalTargetMargin() {
+    setManualFinalTargetMargin(calculatedManualFinalTargetMargin);
+  }
+
   function updateEstimateField(
     field: keyof Pick<
       Estimate,
       | "projectName"
       | "location"
+      | "jobsiteAddress"
+      | "city"
+      | "county"
+      | "state"
+      | "manualPricingRegionOverride"
       | "date"
       | "preparedFor"
       | "proposalNumber"
@@ -1583,9 +2641,16 @@ export function EstimateBuilder() {
       | "specificationDate"
       | "addendaReviewed"
       | "bidDueDate"
+      | "bidDate"
+      | "gcCustomerName"
+      | "gcRiskLevel"
+      | "competitorLowBidder"
+      | "bidTrackingNotes"
+      | "followUpDate"
       | "projectSpecificTermNotes"
       | "termsVersion"
       | "customQualifications"
+      | "submittedBidAmount"
       | "projectSquareFeet"
       | "taxRatePercent"
       | "overheadPercent"
@@ -1603,6 +2668,11 @@ export function EstimateBuilder() {
         [
           "projectName",
           "location",
+          "jobsiteAddress",
+          "city",
+          "county",
+          "state",
+          "manualPricingRegionOverride",
           "date",
           "preparedFor",
           "proposalNumber",
@@ -1610,6 +2680,12 @@ export function EstimateBuilder() {
           "specificationDate",
           "addendaReviewed",
           "bidDueDate",
+          "bidDate",
+          "gcCustomerName",
+          "gcRiskLevel",
+          "competitorLowBidder",
+          "bidTrackingNotes",
+          "followUpDate",
           "projectSpecificTermNotes",
           "termsVersion",
           "customQualifications",
@@ -1642,6 +2718,52 @@ export function EstimateBuilder() {
       ...current,
       pumpPricingMode: value,
     }));
+  }
+
+  function applyRegionalPricingToAssemblies() {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      assemblies: current.assemblies.map((assembly) => {
+        const template =
+          assemblyTemplates.find((item) => item.id === assembly.templateId) ??
+          assemblyTemplates[0];
+
+        return {
+          ...assembly,
+          fiberCostPerCy:
+            regionalPriceDefaults.rates.fiberReinforcementPrices[
+              assembly.selectedFiberType
+            ] ?? assembly.fiberCostPerCy,
+          pumpTruckInputs: {
+            ...assembly.pumpTruckInputs,
+            costPerMobilization: regionalPriceDefaults.rates.pumpMobilizationEach,
+          },
+          unitCosts: {
+            ...assembly.unitCosts,
+            ...unitCostsFromTemplate(template, regionalPriceDefaults.rates),
+            laborHoursPerCy: assembly.unitCosts.laborHoursPerCy,
+            subcontractor: assembly.unitCosts.subcontractor,
+          },
+        };
+      }),
+    }));
+    setRegionalAssemblyPrompt(false);
+    setRegionalPricingMessage(
+      `Applied ${selectedPricingRegion} regional pricing to existing assemblies.`,
+    );
+  }
+
+  function reviewRegionalPricingChanges() {
+    setOpenEstimateSections((current) => ({
+      ...current,
+      regionalPricing: true,
+      assemblies: true,
+    }));
+    setRegionalPricingMessage(
+      "Review item by item using the defaults table and assembly unit costs.",
+    );
+    setRegionalAssemblyPrompt(false);
   }
 
   function updateProjectPump(field: keyof PumpTruckInputs, value: string | boolean) {
@@ -1736,8 +2858,22 @@ export function EstimateBuilder() {
   }
 
   function removeAssembly(assemblyId: string) {
+    const assembly = estimate.assemblies.find((item) => item.id === assemblyId);
+
+    if (
+      assembly &&
+      !globalThis.confirm(`Delete ${assembly.name}? This cannot be undone.`)
+    ) {
+      return;
+    }
+
     setHasUnsavedChanges(true);
     setUnlockedImportedAssemblies((current) => {
+      const next = { ...current };
+      delete next[assemblyId];
+      return next;
+    });
+    setCollapsedAssemblies((current) => {
       const next = { ...current };
       delete next[assemblyId];
       return next;
@@ -1747,6 +2883,117 @@ export function EstimateBuilder() {
       assemblies: current.assemblies.filter(
         (assembly) => assembly.id !== assemblyId,
       ),
+    }));
+  }
+
+  function nextAssemblyCopyName(name: string, assemblyId: string) {
+    const baseName = name.replace(/\s+Copy(?:\s+\d+)?$/i, "").trim() || name;
+    const copyPattern = new RegExp(`^${escapeRegExp(baseName)} Copy(?: (\\d+))?$`, "i");
+    const highestCopyNumber = estimate.assemblies.reduce((highest, assembly) => {
+      if (assembly.id === assemblyId) {
+        return highest;
+      }
+
+      const match = assembly.name.match(copyPattern);
+      if (!match) {
+        return highest;
+      }
+
+      return Math.max(highest, match[1] ? Number(match[1]) : 1);
+    }, 0);
+
+    return `${baseName} Copy ${highestCopyNumber + 1}`;
+  }
+
+  function duplicateAssembly(assemblyId: string) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => {
+      const originalIndex = current.assemblies.findIndex(
+        (assembly) => assembly.id === assemblyId,
+      );
+      const original = current.assemblies[originalIndex];
+
+      if (!original) {
+        return current;
+      }
+
+      const duplicateBase: Assembly = {
+        ...original,
+        id: createClientId("assembly"),
+        name: nextAssemblyCopyName(original.name, original.id),
+        quantityInputs: { ...original.quantityInputs },
+        accessoryInputs: { ...original.accessoryInputs },
+        slabSubgradeInputs: { ...original.slabSubgradeInputs },
+        autoFillOptions: { ...original.autoFillOptions },
+        pumpTruckInputs: { ...original.pumpTruckInputs },
+        unitCosts: {
+          ...original.unitCosts,
+          accessories: { ...original.unitCosts.accessories },
+        },
+        taxToggles: { ...original.taxToggles },
+        calculatedTotals: { ...original.calculatedTotals },
+      };
+      const duplicate = {
+        ...duplicateBase,
+        calculatedTotals: calculateAssemblyTotals(duplicateBase),
+      };
+      const assemblies = [...current.assemblies];
+
+      assemblies.splice(originalIndex + 1, 0, duplicate);
+
+      return {
+        ...current,
+        assemblies,
+      };
+    });
+  }
+
+  function resetAssembly(assemblyId: string) {
+    const assembly = estimate.assemblies.find((item) => item.id === assemblyId);
+
+    if (!assembly) {
+      return;
+    }
+
+    if (
+      !globalThis.confirm(
+        `Reset ${assembly.name}? This will clear quantities, costs, accessories, and pump inputs for this assembly.`,
+      )
+    ) {
+      return;
+    }
+
+    const template =
+      assemblyTemplates.find((item) => item.id === assembly.templateId) ??
+      assemblyTemplates[0];
+
+    setHasUnsavedChanges(true);
+    setUnlockedImportedAssemblies((current) => {
+      const next = { ...current };
+      delete next[assemblyId];
+      return next;
+    });
+    setEstimate((current) => ({
+      ...current,
+      assemblies: current.assemblies.map((currentAssembly) =>
+        currentAssembly.id === assemblyId
+          ? newAssembly(template, rates, assemblyId)
+          : currentAssembly,
+      ),
+    }));
+  }
+
+  function toggleAssemblyCollapsed(assemblyId: string) {
+    setCollapsedAssemblies((current) => ({
+      ...current,
+      [assemblyId]: !current[assemblyId],
+    }));
+  }
+
+  function toggleEstimateSection(section: keyof typeof openEstimateSections) {
+    setOpenEstimateSections((current) => ({
+      ...current,
+      [section]: !current[section],
     }));
   }
 
@@ -1763,6 +3010,145 @@ export function EstimateBuilder() {
       defaultRates: {
         ...current.defaultRates,
         [field]: nextValue,
+      },
+    }));
+  }
+
+  function updateConcreteMixRate(mix: ConcreteMixKey, value: string) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      concreteMixPrices: {
+        ...current.concreteMixPrices,
+        [mix]: nextValue,
+      },
+      concretePerCy: mix === "3000Psi" ? nextValue : current.concretePerCy,
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        concreteMixPrices: {
+          ...current.defaultRates.concreteMixPrices,
+          [mix]: nextValue,
+        },
+        concretePerCy:
+          mix === "3000Psi" ? nextValue : current.defaultRates.concretePerCy,
+      },
+    }));
+  }
+
+  function updateAccessoryMaterialRate(
+    material: AccessoryMaterialKey,
+    value: string,
+  ) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      accessoryMaterialPrices: {
+        ...current.accessoryMaterialPrices,
+        [material]: nextValue,
+      },
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        accessoryMaterialPrices: {
+          ...current.defaultRates.accessoryMaterialPrices,
+          [material]: nextValue,
+        },
+      },
+    }));
+  }
+
+  function updateConcreteAdditiveRate(additive: ConcreteAdditiveKey, value: string) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      concreteAdditivePrices: {
+        ...current.concreteAdditivePrices,
+        [additive]: nextValue,
+      },
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        concreteAdditivePrices: {
+          ...current.defaultRates.concreteAdditivePrices,
+          [additive]: nextValue,
+        },
+      },
+    }));
+  }
+
+  function updateFiberReinforcementRate(fiber: FiberReinforcementKey, value: string) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      fiberReinforcementPrices: {
+        ...current.fiberReinforcementPrices,
+        [fiber]: nextValue,
+      },
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        fiberReinforcementPrices: {
+          ...current.defaultRates.fiberReinforcementPrices,
+          [fiber]: nextValue,
+        },
+      },
+    }));
+  }
+
+  function updateAdditionalAccessoryRate(
+    accessory: AdditionalAccessoryKey,
+    value: string,
+  ) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      additionalAccessoryPrices: {
+        ...current.additionalAccessoryPrices,
+        [accessory]: nextValue,
+      },
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        additionalAccessoryPrices: {
+          ...current.defaultRates.additionalAccessoryPrices,
+          [accessory]: nextValue,
+        },
+      },
+    }));
+  }
+
+  function updateAssemblyConcreteMix(
+    assemblyId: string,
+    mix: ConcreteMixKey,
+  ) {
+    updateAssembly(assemblyId, (current) => ({
+      ...current,
+      selectedConcreteMix: mix,
+      unitCosts: {
+        ...current.unitCosts,
+        concretePerCy:
+          rates.concreteMixPrices[mix] ?? current.unitCosts.concretePerCy,
       },
     }));
   }
@@ -2005,6 +3391,12 @@ export function EstimateBuilder() {
       ...savedEstimate.estimate,
       id: createClientId("estimate"),
       status: "Draft" as EstimateStatus,
+      submittedBidAmount: 0,
+      bidDate: "",
+      gcRiskLevel: "Neutral" as GcRiskLevel,
+      competitorLowBidder: "",
+      bidTrackingNotes: "",
+      followUpDate: "",
       projectName: `${savedEstimate.estimate.projectName || "Estimate"} Copy`,
       createdAt: now,
       updatedAt: now,
@@ -2090,12 +3482,41 @@ export function EstimateBuilder() {
   }
 
   function applyRiskAdjustedMargin() {
+    if (estimateTotals.totalCost <= 0) {
+      setMarginActionMessage("Add estimate costs before applying margin.");
+      return;
+    }
+
     const nextProfitPercent = profitPercentForGrossMargin(
       riskAdjustedBidGuidance.midpoint,
       estimate.overheadPercent,
     );
 
-    updateEstimateField("profitPercent", String(nextProfitPercent));
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      profitPercent: nextProfitPercent,
+    }));
+    setMarginActionMessage("Risk-adjusted margin applied.");
+  }
+
+  function applyFinalTargetMargin() {
+    if (estimateTotals.totalCost <= 0) {
+      setMarginActionMessage("Add estimate costs before applying margin.");
+      return;
+    }
+
+    const nextProfitPercent = profitPercentForGrossMargin(
+      manualFinalTargetMargin,
+      estimate.overheadPercent,
+    );
+
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      profitPercent: nextProfitPercent,
+    }));
+    setMarginActionMessage("Final target margin applied.");
   }
 
   if (showProposal) {
@@ -2112,7 +3533,7 @@ export function EstimateBuilder() {
   }
 
   return (
-    <main className="space-y-6">
+    <main className="flex flex-col gap-6">
       <section className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <p className="text-sm font-semibold uppercase tracking-wide text-durata-green">
@@ -2120,6 +3541,11 @@ export function EstimateBuilder() {
           </p>
           <h1 className="mt-2 text-3xl font-semibold text-concrete-900">
             Concrete Assemblies
+            {hasUnsavedChanges ? (
+              <span className="ml-3 align-middle text-xs font-semibold uppercase tracking-wide text-amber-700">
+                Unsaved changes
+              </span>
+            ) : null}
           </h1>
           <p className="mt-2 max-w-3xl text-concrete-500">
             Build each scope item as self-performed, subcontracted labor/formwork/equipment,
@@ -2180,7 +3606,129 @@ export function EstimateBuilder() {
         </p>
       ) : null}
 
-      <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+      <section className="sticky top-0 z-20 rounded-lg border border-concrete-100 bg-white/95 p-3 shadow-sm backdrop-blur">
+        <div
+          className={`mb-3 flex flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 ${pricingRegionStatusClass}`}
+        >
+          <div>
+            <p className="text-sm font-semibold">
+              Active Pricing Region: {selectedPricingRegion}
+            </p>
+            <p className="text-xs font-medium">
+              Pricing source:{" "}
+              {regionalPriceDefaults.sources.length > 0
+                ? `${selectedPricingRegion} price book`
+                : "Baseline default pricing"}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-full bg-white/70 px-2 py-1 text-xs font-semibold">
+              {pricingRegionStatusLabel}
+            </span>
+            <label className="flex items-center gap-2 text-xs font-semibold">
+              <span>Override</span>
+              <select
+                className="h-9 rounded-md border border-current bg-white px-2 text-xs font-semibold text-concrete-900 outline-none focus:border-durata-green"
+                value={estimate.manualPricingRegionOverride}
+                onChange={(event) =>
+                  updateEstimateField(
+                    "manualPricingRegionOverride",
+                    event.target.value,
+                  )
+                }
+              >
+                <option value="">Use detected</option>
+                {pricingRegions.map((region) => (
+                  <option key={region} value={region}>
+                    {region}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+          <StickyTotal label="Total cost" value={money(estimateTotals.totalCost)} />
+          <StickyTotal label="Sell price" value={money(estimateTotals.sellPrice)} />
+          <StickyTotal
+            label="Gross margin"
+            value={`${estimateTotals.grossMarginPercent.toFixed(1)}%`}
+          />
+          <StickyTotal
+            label="Price / SF"
+            value={
+              estimateTotals.pricePerSf === null
+                ? "N/A"
+                : money(estimateTotals.pricePerSf)
+            }
+          />
+          <StickyTotal label="QA Status" value={projectQaSummary.status} />
+        </div>
+      </section>
+
+      {saveMessage === "Estimate saved." ? (
+        <div className="fixed bottom-5 right-5 z-40 rounded-md border border-durata-green/20 bg-white px-4 py-3 text-sm font-semibold text-durata-green shadow-lg">
+          Estimate saved.
+        </div>
+      ) : null}
+
+      {regionalAssemblyPrompt ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-concrete-900/40 px-4">
+          <section className="w-full max-w-lg rounded-lg border border-concrete-100 bg-white p-5 shadow-xl">
+            <p className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+              Regional Pricing
+            </p>
+            <h2 className="mt-2 text-2xl font-semibold text-concrete-900">
+              Apply new regional pricing?
+            </h2>
+            <p className="mt-2 text-sm text-concrete-600">
+              The active pricing region changed to {selectedPricingRegion}, and this
+              estimate already has assembly pricing or quantities entered. Choose how
+              you want to handle the new regional defaults.
+            </p>
+            <p className="mt-3 rounded-md border border-concrete-100 bg-concrete-50 p-3 text-sm font-semibold text-concrete-700">
+              Pricing source:{" "}
+              {regionalPriceDefaults.sources.length > 0
+                ? `${selectedPricingRegion} price book`
+                : "Baseline default pricing"}
+            </p>
+            <div className="mt-5 grid gap-3">
+              <button
+                autoFocus
+                className="rounded-md bg-durata-green px-4 py-3 text-sm font-semibold text-white hover:bg-concrete-900"
+                type="button"
+                onClick={reviewRegionalPricingChanges}
+              >
+                Review changes
+              </button>
+              <button
+                className="rounded-md border border-concrete-100 px-4 py-3 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+                type="button"
+                onClick={applyRegionalPricingToAssemblies}
+              >
+                Apply to all assemblies
+              </button>
+              <button
+                className="rounded-md border border-concrete-100 px-4 py-3 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+                type="button"
+                onClick={() => {
+                  setRegionalAssemblyPrompt(false);
+                  setRegionalPricingMessage("Kept existing assembly pricing.");
+                }}
+              >
+                Keep existing pricing
+              </button>
+            </div>
+          </section>
+        </div>
+      ) : null}
+
+      <CollapsibleSection
+        title="Saved Estimates / Bid Tracking"
+        open={openEstimateSections.savedEstimates}
+        className="order-2"
+        onToggle={() => toggleEstimateSection("savedEstimates")}
+      >
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h2 className="text-xl font-semibold text-concrete-900">
@@ -2206,7 +3754,7 @@ export function EstimateBuilder() {
           </div>
           <div className="flex flex-wrap items-end gap-3">
             <label className="space-y-2 text-sm font-medium text-concrete-900">
-              <span>Status</span>
+              <span>Bid status</span>
               <select
                 className="h-11 rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
                 value={estimate.status}
@@ -2221,6 +3769,54 @@ export function EstimateBuilder() {
                 ))}
               </select>
             </label>
+            <NumberInput
+              label="Submitted bid amount"
+              value={estimate.submittedBidAmount}
+              formatOnBlur
+              onChange={(value) => updateEstimateField("submittedBidAmount", value)}
+            />
+            <TextInput
+              label="Bid date"
+              type="date"
+              value={estimate.bidDate}
+              onChange={(value) => updateEstimateField("bidDate", value)}
+            />
+            <TextInput
+              label="GC / customer"
+              value={estimate.gcCustomerName}
+              required
+              missing={!estimate.gcCustomerName.trim() && !estimate.preparedFor.trim()}
+              onChange={(value) => updateEstimateField("gcCustomerName", value)}
+            />
+            <label className="space-y-2 text-sm font-medium text-concrete-900">
+              <span>GC Risk Level</span>
+              <select
+                className="h-11 rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                value={estimate.gcRiskLevel}
+                onChange={(event) =>
+                  updateEstimateField("gcRiskLevel", event.target.value)
+                }
+              >
+                {gcRiskLevels.map((level) => (
+                  <option key={level} value={level}>
+                    {level}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <TextInput
+              label="Competitor / apparent low"
+              value={estimate.competitorLowBidder}
+              onChange={(value) =>
+                updateEstimateField("competitorLowBidder", value)
+              }
+            />
+            <TextInput
+              label="Follow-up date"
+              type="date"
+              value={estimate.followUpDate}
+              onChange={(value) => updateEstimateField("followUpDate", value)}
+            />
             <button
               className="h-11 rounded-md border border-concrete-100 px-4 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
               type="button"
@@ -2237,6 +3833,33 @@ export function EstimateBuilder() {
             </button>
           </div>
         </div>
+        <label className="mt-4 block space-y-2 text-sm font-medium text-concrete-900">
+          <span>Notes / reason lost</span>
+          <textarea
+            className="min-h-20 w-full rounded-md border border-concrete-100 px-3 py-2 text-sm outline-none focus:border-durata-green"
+            value={estimate.bidTrackingNotes}
+            onChange={(event) =>
+              updateEstimateField("bidTrackingNotes", event.target.value)
+            }
+          />
+        </label>
+
+        <div className="mt-5 grid gap-3 md:grid-cols-4 lg:grid-cols-7">
+          <SummaryCard label="Total estimates" value={String(savedEstimateSummary.total)} />
+          <SummaryCard label="Submitted" value={String(savedEstimateSummary.submitted)} />
+          <SummaryCard label="Awarded" value={String(savedEstimateSummary.awarded)} />
+          <SummaryCard label="Lost" value={String(savedEstimateSummary.lost)} />
+          <SummaryCard label="Total bid volume" value={money(savedEstimateSummary.totalBidVolume)} />
+          <SummaryCard label="Awarded volume" value={money(savedEstimateSummary.awardedVolume)} />
+          <SummaryCard
+            label="Win rate"
+            value={
+              savedEstimateSummary.winRate === null
+                ? "N/A"
+                : `${savedEstimateSummary.winRate.toFixed(1)}%`
+            }
+          />
+        </div>
 
         {savedEstimates.length > 0 ? (
           <div className="mt-5 overflow-hidden rounded-lg border border-concrete-100">
@@ -2245,6 +3868,8 @@ export function EstimateBuilder() {
                 <tr>
                   <th className="border-b border-concrete-100 p-3">Project</th>
                   <th className="border-b border-concrete-100 p-3">Status</th>
+                  <th className="border-b border-concrete-100 p-3">GC / Customer</th>
+                  <th className="border-b border-concrete-100 p-3">Bid amount</th>
                   <th className="border-b border-concrete-100 p-3">Updated</th>
                   <th className="border-b border-concrete-100 p-3 text-right">
                     Actions
@@ -2266,6 +3891,16 @@ export function EstimateBuilder() {
                     </td>
                     <td className="border-b border-concrete-100 p-3">
                       {savedEstimate.status}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-500">
+                      {savedEstimate.gcCustomerName ||
+                        savedEstimate.estimate.preparedFor ||
+                        "N/A"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-500">
+                      {savedEstimate.submittedBidAmount > 0
+                        ? money(savedEstimate.submittedBidAmount)
+                        : "N/A"}
                     </td>
                     <td className="border-b border-concrete-100 p-3 text-concrete-500">
                       {formatSavedDate(savedEstimate.updatedAt)}
@@ -2306,12 +3941,20 @@ export function EstimateBuilder() {
             this browser.
           </div>
         )}
-      </section>
+      </CollapsibleSection>
 
-      <section className="grid gap-4 rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:grid-cols-4">
+      <CollapsibleSection
+        title="Project Info"
+        open={openEstimateSections.projectInfo}
+        className="order-1"
+        onToggle={() => toggleEstimateSection("projectInfo")}
+      >
+      <div className="grid gap-4 lg:grid-cols-4">
         <TextInput
           label="Project name"
           value={estimate.projectName}
+          required
+          missing={!estimate.projectName.trim()}
           onChange={(value) => updateEstimateField("projectName", value)}
         />
         <TextInput
@@ -2320,9 +3963,56 @@ export function EstimateBuilder() {
           onChange={(value) => updateEstimateField("location", value)}
         />
         <TextInput
+          label="Jobsite address"
+          value={estimate.jobsiteAddress}
+          onChange={(value) => updateEstimateField("jobsiteAddress", value)}
+        />
+        <TextInput
+          label="City"
+          value={estimate.city}
+          onChange={(value) => updateEstimateField("city", value)}
+        />
+        <TextInput
+          label="County"
+          value={estimate.county}
+          onChange={(value) => updateEstimateField("county", value)}
+        />
+        <TextInput
+          label="State"
+          value={estimate.state}
+          onChange={(value) => updateEstimateField("state", value)}
+        />
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Detected pricing region</span>
+          <input
+            className="h-11 w-full rounded-md border border-concrete-100 bg-concrete-50 px-3 text-sm font-semibold text-concrete-700"
+            readOnly
+            value={selectedPricingRegion}
+          />
+        </label>
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Manual region override</span>
+          <select
+            className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+            value={estimate.manualPricingRegionOverride}
+            onChange={(event) =>
+              updateEstimateField("manualPricingRegionOverride", event.target.value)
+            }
+          >
+            <option value="">Use detected region</option>
+            {pricingRegions.map((region) => (
+              <option key={region} value={region}>
+                {region}
+              </option>
+            ))}
+          </select>
+        </label>
+        <TextInput
           label="Date"
           type="date"
           value={estimate.date}
+          required
+          missing={!estimate.date.trim()}
           onChange={(value) => updateEstimateField("date", value)}
         />
         <NumberInput
@@ -2353,6 +4043,7 @@ export function EstimateBuilder() {
         <NumberInput
           label="Low $/SF warning"
           value={lowPriceThresholds.perSf}
+          formatOnBlur
           onChange={(value) =>
             setLowPriceThresholds((current) => ({
               ...current,
@@ -2363,6 +4054,7 @@ export function EstimateBuilder() {
         <NumberInput
           label="Low $/CY warning"
           value={lowPriceThresholds.perCy}
+          formatOnBlur
           onChange={(value) =>
             setLowPriceThresholds((current) => ({
               ...current,
@@ -2370,12 +4062,36 @@ export function EstimateBuilder() {
             }))
           }
         />
-      </section>
+      </div>
+      <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3 text-sm text-concrete-700">
+        <p className="font-semibold">
+          Regional pricing is based on selected/recognized jobsite area and should be verified against supplier quotes.
+        </p>
+        {detectedPricingRegion.needsReview ? (
+          <p className="mt-2 text-amber-700">
+            Pricing region needs review. Multiple areas matched:{" "}
+            {detectedPricingRegion.matches.join(", ")}.
+          </p>
+        ) : null}
+        {detectedPricingRegion.noMatch ? (
+          <p className="mt-2 text-amber-700">
+            No pricing region detected. Verify regional pricing.
+          </p>
+        ) : null}
+        <p className="mt-2">
+          {regionalPricingMessage ||
+            (regionalPriceDefaults.sources.length > 0
+              ? `Using ${selectedPricingRegion} price book.`
+              : "No regional price found. Using baseline default.")}
+        </p>
+      </div>
 
-      <section className="grid gap-4 rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:grid-cols-4">
+      <div className="mt-4 grid gap-4 lg:grid-cols-4">
         <TextInput
           label="Prepared for / GC"
           value={estimate.preparedFor}
+          required
+          missing={!estimate.preparedFor.trim() && !estimate.gcCustomerName.trim()}
           onChange={(value) => updateEstimateField("preparedFor", value)}
         />
         <TextInput
@@ -2479,18 +4195,77 @@ export function EstimateBuilder() {
             }
           />
         </label>
-      </section>
+      </div>
+      </CollapsibleSection>
 
+      <CollapsibleSection
+        title="Regional Pricing Defaults"
+        open={openEstimateSections.regionalPricing}
+        className="order-3"
+        onToggle={() => toggleEstimateSection("regionalPricing")}
+      >
+      <div className="mb-4 rounded-lg border border-concrete-100 bg-concrete-50 p-4 text-sm text-concrete-700">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="font-semibold text-concrete-900">
+              Selected pricing region: {selectedPricingRegion}
+            </p>
+            <p className="mt-1">
+              {regionalPriceDefaults.sources.length > 0
+                ? `Using ${selectedPricingRegion} price book.`
+                : "No regional price found. Using baseline default."}
+            </p>
+          </div>
+          {regionalPriceDefaults.sources.length > 0 ? (
+            <span className="rounded-full bg-durata-green/10 px-3 py-1 text-xs font-semibold text-durata-green">
+              {regionalPriceDefaults.sources.length} matched price(s)
+            </span>
+          ) : null}
+        </div>
+        {regionalPriceDefaults.sources.length > 0 ? (
+          <details className="mt-3">
+            <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-concrete-500">
+              Regional price sources
+            </summary>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-concrete-600">
+              {regionalPriceDefaults.sources.map((source) => (
+                <li key={source}>{source}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+      </div>
       <ProjectPumpPanel
         mode={estimate.pumpPricingMode}
         projectPourCount={estimate.projectPourCount}
         pumpInputs={estimate.projectPumpTruckInputs}
+        pumpCostSourceTag={costSourceTag(
+          estimate.projectPumpTruckInputs.costPerMobilization,
+          rates.pumpMobilizationEach,
+          defaultPricingSourceTag,
+        )}
         onModeChange={updatePumpPricingMode}
         onPumpChange={updateProjectPump}
       />
 
-      <RateTableEditor rates={rates} onChange={updateRate} />
+      <RateTableEditor
+        rates={rates}
+        defaultPricingSourceTag={defaultPricingSourceTag}
+        onChange={updateRate}
+        onConcreteMixChange={updateConcreteMixRate}
+        onAccessoryMaterialChange={updateAccessoryMaterialRate}
+        onConcreteAdditiveChange={updateConcreteAdditiveRate}
+        onFiberReinforcementChange={updateFiberReinforcementRate}
+        onAdditionalAccessoryChange={updateAdditionalAccessoryRate}
+      />
+      </CollapsibleSection>
 
+      <CollapsibleSection
+        title="Bid Strategy / Margins"
+        open={openEstimateSections.bidStrategy}
+        className="order-4"
+        onToggle={() => toggleEstimateSection("bidStrategy")}
+      >
       <section className="grid gap-4 lg:grid-cols-4">
         <SummaryCard label="Total cost" value={money(estimateTotals.totalCost)} />
         <SummaryCard label="Sell price" value={money(estimateTotals.sellPrice)} strong />
@@ -2539,6 +4314,110 @@ export function EstimateBuilder() {
           >
             Set Estimate to Target Bid
           </button>
+          <button
+            className="rounded-md border border-concrete-900 px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+            type="button"
+            onClick={applyFinalTargetMargin}
+          >
+            Apply Final Target Margin
+          </button>
+        </div>
+        {marginActionMessage ? (
+          <p
+            className={`mt-3 rounded-md border p-3 text-sm font-semibold ${
+              marginActionMessage.startsWith("Add")
+                ? "border-amber-200 bg-amber-50 text-amber-800"
+                : "border-durata-green/20 bg-green-50 text-durata-green"
+            }`}
+          >
+            {marginActionMessage}
+          </p>
+        ) : null}
+        <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-concrete-900">
+                Manual Margin Controls
+              </p>
+              <p className="mt-1 text-xs text-concrete-600">
+                All margin recommendations may be manually adjusted by the estimator.
+              </p>
+            </div>
+            <p className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-concrete-700">
+              GC Risk Margin Applied: +{manualGcRiskMargin.toFixed(1)}%
+            </p>
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-5">
+            <NumberInput
+              label="Base bid type margin %"
+              value={manualBaseBidMargin}
+              onChange={updateManualBaseBidMargin}
+            />
+            <NumberInput
+              label="Scope/risk adjustment %"
+              value={manualRiskFactorMargin}
+              onChange={updateManualRiskFactorMargin}
+            />
+            <NumberInput
+              label="GC risk margin %"
+              value={manualGcRiskMargin}
+              onChange={updateManualGcRiskMargin}
+            />
+            <NumberInput
+              label="Competitiveness adjustment %"
+              value={manualCompetitivenessMargin}
+              allowNegative
+              onChange={updateManualCompetitivenessMargin}
+            />
+            <NumberInput
+              label="Final target margin %"
+              value={manualFinalTargetMargin}
+              onChange={(value) => setManualFinalTargetMargin(numberValue(value))}
+            />
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-5">
+            <SummaryCard
+              label="Base Margin"
+              value={`${manualBaseBidMargin.toFixed(1)}%`}
+            />
+            <SummaryCard
+              label="Scope/Risk Adjustment"
+              value={`+${manualRiskFactorMargin.toFixed(1)}%`}
+            />
+            <SummaryCard
+              label="GC Risk Adjustment"
+              value={`+${manualGcRiskMargin.toFixed(1)}%`}
+            />
+            <SummaryCard
+              label="Competitiveness Adjustment"
+              value={`${manualCompetitivenessMargin >= 0 ? "+" : ""}${manualCompetitivenessMargin.toFixed(1)}%`}
+            />
+            <SummaryCard
+              label="Final Recommended Margin"
+              value={`${manualFinalTargetMargin.toFixed(1)}%`}
+              strong
+            />
+          </div>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <button
+              className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+              type="button"
+              onClick={applyFinalTargetMargin}
+            >
+              Apply Final Target Margin
+            </button>
+            <button
+              className="rounded-md border border-concrete-100 bg-white px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+              type="button"
+              onClick={resetManualFinalTargetMargin}
+            >
+              Recalculate from adjustments
+            </button>
+            <p className="text-xs text-concrete-500">
+              Defaults: Low Risk 0%, Neutral 0%, Moderate Risk +0.5%, High Risk
+              +1.0%, Severe Risk +2.0%.
+            </p>
+          </div>
         </div>
         <div className="mt-4 grid gap-3 md:grid-cols-4">
           <label className="space-y-2 text-sm font-medium text-concrete-900">
@@ -2593,12 +4472,14 @@ export function EstimateBuilder() {
             label={
               hasHistoricalMarginGuidance
                 ? "Your average"
-                : "Adjusted recommended range"
+                : "GC-risk adjusted range"
             }
             value={
               hasHistoricalMarginGuidance
-                ? `${effectiveBidGuidance.midpoint.toFixed(1)}%`
-                : `${riskAdjustedBidGuidance.min}% to ${riskAdjustedBidGuidance.max}%`
+                ? `${gcRiskAdjustedBidGuidance.midpoint.toFixed(1)}%`
+                : `${gcRiskAdjustedBidGuidance.min.toFixed(
+                    1,
+                  )}% to ${gcRiskAdjustedBidGuidance.max.toFixed(1)}%`
             }
           />
           <SummaryCard
@@ -2607,7 +4488,7 @@ export function EstimateBuilder() {
                 ? "Static risk midpoint"
                 : "Risk-adjusted midpoint"
             }
-            value={`${riskAdjustedBidGuidance.midpoint}%`}
+            value={`${riskAdjustedBidGuidance.midpoint.toFixed(1)}%`}
           />
           <SummaryCard
             label="Base midpoint"
@@ -2719,9 +4600,49 @@ export function EstimateBuilder() {
             </ul>
           </div>
         ) : null}
+        <div className="mt-4 rounded-md border border-durata-green/20 bg-green-50 p-3 text-sm text-concrete-700">
+          <p className="font-semibold text-concrete-900">
+            Adjusted for GC Risk
+          </p>
+          <div className="mt-2 grid gap-3 md:grid-cols-3">
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Base {bidType}
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {selectedBidGuidance.min}% to {selectedBidGuidance.max}%
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                GC Risk ({estimate.gcRiskLevel})
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {gcRiskAdjustment.max === 0
+                  ? "No adjustment (Neutral / Low Risk)"
+                  : `+${gcRiskAdjustment.min.toFixed(1)}% (${estimate.gcRiskLevel} GC)`}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Adjusted Range
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {gcRiskAdjustedBidGuidance.min.toFixed(1)}% to{" "}
+                {gcRiskAdjustedBidGuidance.max.toFixed(1)}%
+              </p>
+            </div>
+          </div>
+          <p className="mt-2 text-xs text-concrete-600">
+            GC risk reflects payment risk, administrative burden, and collection risk.
+          </p>
+        </div>
         <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3">
           <p className="text-sm font-semibold text-concrete-900">
             Recommended Bid Range
+          </p>
+          <p className="mt-1 text-xs text-concrete-500">
+            Low / Target / High reflect bid type, competitiveness, and GC risk.
           </p>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div className="rounded-md bg-white p-3">
@@ -2758,6 +4679,33 @@ export function EstimateBuilder() {
               </p>
             </div>
           </div>
+          <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
+            <div>
+              <p className="text-sm font-semibold text-amber-900">
+                Estimator Challenge
+              </p>
+              <p className="mt-1 text-xs font-medium text-amber-800">
+                Advisory only. Use this as a final realism pass before proposal.
+              </p>
+            </div>
+            <div className="mt-3 grid gap-3 md:grid-cols-3">
+              <ChallengeList
+                title="What could go wrong?"
+                items={estimatorChallengeSummary.whatCouldGoWrong}
+                emptyText="No major risk drivers flagged"
+              />
+              <ChallengeList
+                title="What is missing?"
+                items={estimatorChallengeSummary.whatIsMissing}
+                emptyText="No missing scope flagged"
+              />
+              <ChallengeList
+                title="Where are you light?"
+                items={estimatorChallengeSummary.whereAreYouLight}
+                emptyText="No light pricing flags"
+              />
+            </div>
+          </div>
         </div>
         <div className="mt-4 rounded-md border border-durata-green/20 bg-green-50 p-3">
           <div className="flex flex-wrap items-start justify-between gap-3">
@@ -2769,11 +4717,14 @@ export function EstimateBuilder() {
                 {bidCompetitiveness}: {competitivenessAdjustment.label}
               </p>
             </div>
-            <p className="max-w-xl text-xs text-concrete-600">
-              Competitiveness adjustment reflects bidding strategy, not cost
-              changes.
-            </p>
-          </div>
+          <p className="max-w-xl text-xs text-concrete-600">
+            Competitiveness adjustment reflects bidding strategy, not cost
+            changes.
+          </p>
+        </div>
+          <p className="mt-2 text-xs font-semibold text-concrete-700">
+            Adjusted for GC Risk: {estimate.gcRiskLevel} ({gcRiskAdjustment.label})
+          </p>
           <div className="mt-3 grid gap-3 md:grid-cols-3">
             <div className="rounded-md bg-white p-3">
               <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
@@ -2840,7 +4791,14 @@ export function EstimateBuilder() {
           </div>
         ) : null}
       </section>
+      </CollapsibleSection>
 
+      <CollapsibleSection
+        title="QA / Risk Checklist"
+        open={openEstimateSections.qaRisk}
+        className="order-5"
+        onToggle={() => toggleEstimateSection("qaRisk")}
+      >
       <section className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:col-span-2">
           <h2 className="text-xl font-semibold text-concrete-900">
@@ -2899,7 +4857,11 @@ export function EstimateBuilder() {
                 <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
                   Missing core costs
                 </p>
-                {projectQaSummary.missingCoreCosts.length > 0 ? (
+                {assembliesWithTotals.length === 0 ? (
+                  <p className="mt-2 text-sm font-medium text-concrete-600">
+                    Estimate not started yet
+                  </p>
+                ) : projectQaSummary.missingCoreCosts.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm font-medium text-amber-800">
                     {projectQaSummary.missingCoreCosts.map((item) => (
                       <li key={item}>{item}</li>
@@ -2946,7 +4908,14 @@ export function EstimateBuilder() {
           onChange={updateRiskFlag}
         />
       </section>
+      </CollapsibleSection>
 
+      <CollapsibleSection
+        title="Assemblies"
+        open={openEstimateSections.assemblies}
+        className="order-6"
+        onToggle={() => toggleEstimateSection("assemblies")}
+      >
       <section className="space-y-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 className="text-xl font-semibold text-concrete-900">
@@ -2963,6 +4932,15 @@ export function EstimateBuilder() {
                 }
               />
               Unlock all imported quantities
+            </label>
+            <label className="flex h-11 items-center gap-2 rounded-md border border-durata-green/20 bg-durata-green/5 px-3 text-sm font-semibold text-concrete-900">
+              <input
+                checked={quickEntryMode}
+                className="h-4 w-4 accent-durata-green"
+                type="checkbox"
+                onChange={(event) => setQuickEntryMode(event.target.checked)}
+              />
+              Quick Entry Mode
             </label>
             <label className="space-y-2 text-sm font-medium text-concrete-900">
               <span>Assembly template</span>
@@ -2987,6 +4965,12 @@ export function EstimateBuilder() {
             </button>
           </div>
         </div>
+
+        {assembliesWithTotals.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-concrete-200 bg-white p-6 text-sm font-semibold text-concrete-600">
+            Add your first assembly or import takeoff quantities.
+          </div>
+        ) : null}
 
         {assembliesWithTotals.map((assembly, index) => (
           <article
@@ -3096,49 +5080,95 @@ export function EstimateBuilder() {
                 <p className="text-2xl font-semibold text-concrete-900">
                   {money(assembly.calculatedTotals.totalCost)}
                 </p>
-                {estimate.assemblies.length > 1 ? (
+                <div className="mt-2 flex flex-wrap justify-end gap-3">
                   <button
-                    className="mt-2 text-sm font-semibold text-red-700"
+                    aria-expanded={!collapsedAssemblies[assembly.id]}
+                    className="text-sm font-semibold text-concrete-700 hover:text-durata-green"
                     type="button"
-                    onClick={() => removeAssembly(assembly.id)}
+                    onClick={() => toggleAssemblyCollapsed(assembly.id)}
                   >
-                    Remove
+                    {collapsedAssemblies[assembly.id] ? "Expand" : "Collapse"}
                   </button>
-                ) : null}
+                  <button
+                    className="text-sm font-semibold text-concrete-700 hover:text-durata-green"
+                    type="button"
+                    onClick={() => duplicateAssembly(assembly.id)}
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    className="text-sm font-semibold text-concrete-700 hover:text-durata-green"
+                    type="button"
+                    onClick={() => resetAssembly(assembly.id)}
+                  >
+                    Reset
+                  </button>
+                  {estimate.assemblies.length > 1 ? (
+                    <button
+                      className="text-sm font-semibold text-red-700"
+                      type="button"
+                      onClick={() => removeAssembly(assembly.id)}
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
 
-            <div className="mt-5 grid gap-5 xl:grid-cols-2">
-              <InputPanel title="Quantity Inputs">
-                {assembly.typicalQuantityFields.map((field) => (
-                  <NumberInput
-                    key={field}
-                    label={quantityFieldLabels[field]}
-                    imported={isImportedQuantityLocked(assembly, field)}
-                    readOnly={isImportedQuantityLocked(assembly, field)}
-                    value={assembly.quantityInputs[field]}
-                    onChange={(value) =>
-                      updateQuantityInput(assembly.id, field, value)
-                    }
-                  />
-                ))}
-                <NumberInput
-                  label="Number of pours"
-                  value={assembly.pourCount}
-                  onChange={(value) =>
-                    updateAssembly(assembly.id, (current) => ({
-                      ...current,
-                      pourCount: numberValue(value),
-                    }))
-                  }
-                />
-              </InputPanel>
+            {collapsedAssemblies[assembly.id] ? (
+              <div className="mt-5 grid gap-3 border-t border-concrete-100 pt-4 sm:grid-cols-2 lg:grid-cols-4">
+                <MiniTotal label="Concrete CY" value={assembly.quantityInputs.concreteCy} plain />
+                <MiniTotal label="Slab / wall SF" value={assembly.quantityInputs.squareFeet} plain />
+                <MiniTotal label="Footing / wall LF" value={assembly.quantityInputs.linearFeet} plain />
+                <MiniTotal label="Assembly cost" value={assembly.calculatedTotals.totalCost} />
+              </div>
+            ) : (
+              <>
+            <div className="mt-5">
+              <PrimaryTakeoffInputsPanel
+                assembly={assembly}
+                isImportedQuantityLocked={(field) =>
+                  isImportedQuantityLocked(assembly, field)
+                }
+                updateAssembly={updateAssembly}
+                updateQuantityInput={updateQuantityInput}
+              />
+            </div>
 
-              <InputPanel title="Unit Costs">
+            {!quickEntryMode ? (
+              <AssemblyDetailsSection title="Pricing Inputs">
+                <label className="space-y-2 text-sm font-medium text-concrete-900">
+                  <span>Concrete mix</span>
+                  <select
+                    className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green disabled:bg-concrete-100"
+                    disabled={assembly.pricingMode === "subcontractedTurnkey"}
+                    value={assembly.selectedConcreteMix}
+                    onChange={(event) =>
+                      updateAssemblyConcreteMix(
+                        assembly.id,
+                        event.target.value as ConcreteMixKey,
+                      )
+                    }
+                  >
+                    {concreteMixOptions.map((mix) => (
+                      <option key={mix} value={mix}>
+                        {concreteMixLabels[mix]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <NumberInput
                   label="$/CY concrete"
                   value={assembly.unitCosts.concretePerCy}
+                  sourceTag={costSourceTag(
+                    assembly.unitCosts.concretePerCy,
+                    rates.concreteMixPrices[assembly.selectedConcreteMix] ??
+                      rates.concretePerCy,
+                    defaultPricingSourceTag,
+                  )}
                   disabled={assembly.pricingMode === "subcontractedTurnkey"}
+                  formatOnBlur
                   onChange={(value) =>
                     updateAssembly(assembly.id, (current) => ({
                       ...current,
@@ -3152,7 +5182,13 @@ export function EstimateBuilder() {
                 <NumberInput
                   label="$/ton rebar"
                   value={assembly.unitCosts.rebarPerTon}
+                  sourceTag={costSourceTag(
+                    assembly.unitCosts.rebarPerTon,
+                    rates.rebarPerTon,
+                    defaultPricingSourceTag,
+                  )}
                   disabled={assembly.pricingMode === "subcontractedTurnkey"}
+                  formatOnBlur
                   onChange={(value) =>
                     updateAssembly(assembly.id, (current) => ({
                       ...current,
@@ -3166,7 +5202,13 @@ export function EstimateBuilder() {
                 <NumberInput
                   label="Labor $/HR"
                   value={assembly.unitCosts.laborRatePerHour}
+                  sourceTag={costSourceTag(
+                    assembly.unitCosts.laborRatePerHour,
+                    rates.laborRatePerHour,
+                    defaultPricingSourceTag,
+                  )}
                   disabled={assembly.pricingMode !== "selfPerform"}
+                  formatOnBlur
                   onChange={(value) =>
                     updateAssembly(assembly.id, (current) => ({
                       ...current,
@@ -3194,7 +5236,13 @@ export function EstimateBuilder() {
                 <NumberInput
                   label="Equipment"
                   value={assembly.unitCosts.equipment}
+                  sourceTag={costSourceTag(
+                    assembly.unitCosts.equipment,
+                    rates.equipmentAllowance,
+                    defaultPricingSourceTag,
+                  )}
                   disabled={assembly.pricingMode !== "selfPerform"}
+                  formatOnBlur
                   onChange={(value) =>
                     updateAssembly(assembly.id, (current) => ({
                       ...current,
@@ -3212,7 +5260,13 @@ export function EstimateBuilder() {
                       : "Sub labor/form/equip"
                   }
                   value={assembly.unitCosts.subcontractor}
+                  sourceTag={
+                    assembly.unitCosts.subcontractor > 0
+                      ? "manual override"
+                      : defaultPricingSourceTag
+                  }
                   disabled={assembly.pricingMode === "selfPerform"}
+                  formatOnBlur
                   onChange={(value) =>
                     updateAssembly(assembly.id, (current) => ({
                       ...current,
@@ -3223,19 +5277,47 @@ export function EstimateBuilder() {
                     }))
                   }
                 />
-              </InputPanel>
-            </div>
+              </AssemblyDetailsSection>
+            ) : null}
 
-            <div className="mt-5 grid gap-5 xl:grid-cols-2">
-              <AccessoryInputsPanel assembly={assembly} updateAssembly={updateAssembly} />
+            {!quickEntryMode ? (
+            <AssemblyDetailsSection title="Accessories">
+              <AccessoryInputsPanel
+                assembly={assembly}
+                rates={rates}
+                defaultPricingSourceTag={defaultPricingSourceTag}
+                updateAssembly={updateAssembly}
+              />
+              <ConcreteAddersFiberPanel
+                assembly={assembly}
+                rates={rates}
+                defaultPricingSourceTag={defaultPricingSourceTag}
+                updateAssembly={updateAssembly}
+              />
               <PumpAndTaxPanel
                 assembly={assembly}
                 pumpPricingMode={estimate.pumpPricingMode}
+                pumpCostSourceTag={costSourceTag(
+                  assembly.pumpTruckInputs.costPerMobilization,
+                  rates.pumpMobilizationEach,
+                  defaultPricingSourceTag,
+                )}
                 updateAssembly={updateAssembly}
               />
-            </div>
+            </AssemblyDetailsSection>
+            ) : null}
 
-            {assembly.templateId === "slab-on-grade" ? (
+            {!quickEntryMode ? (
+            <AssemblyDetailsSection title="Calculated Quantities">
+              <QuantityCalculatorPanel
+                assembly={assembly}
+                showInputFields={false}
+                updateAssembly={updateAssembly}
+              />
+            </AssemblyDetailsSection>
+            ) : null}
+
+            {!quickEntryMode && assembly.templateId === "slab-on-grade" ? (
               <div className="mt-5">
                 <SlabOptionsPanel
                   assembly={assembly}
@@ -3244,6 +5326,7 @@ export function EstimateBuilder() {
               </div>
             ) : null}
 
+            {!quickEntryMode ? (
             <div className="mt-5 grid gap-3 border-t border-concrete-100 pt-4 lg:grid-cols-2">
               <TagList
                 label="Default cost categories"
@@ -3253,31 +5336,1356 @@ export function EstimateBuilder() {
               />
               <TagList label="Common template risk flags" values={assembly.commonRiskFlags} />
             </div>
+            ) : null}
 
-            <div className="mt-5 grid gap-3 border-t border-concrete-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+            <div className="mt-5">
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+                Cost Summary
+              </h3>
+            <div className="mt-3 grid gap-3 border-t border-concrete-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-8">
               <MiniTotal label="Concrete" value={assembly.calculatedTotals.concreteCost} />
               <MiniTotal label="Rebar" value={assembly.calculatedTotals.rebarCost} />
-              <MiniTotal label="Accessories" value={assembly.calculatedTotals.accessoriesCost} />
               <MiniTotal label="Labor" value={assembly.calculatedTotals.laborCost} />
-              <MiniTotal label="Equipment" value={assembly.calculatedTotals.equipmentCost} />
+              <MiniTotal label="Accessories" value={assembly.calculatedTotals.accessoriesCost} />
+              <MiniTotal label="Formwork" value={assembly.calculatedTotals.equipmentCost} />
               <MiniTotal label="Pump" value={assembly.calculatedTotals.pumpTruckCost} />
               <MiniTotal label="Subcontractor" value={assembly.calculatedTotals.subcontractorCost} />
+              <MiniTotal label="Total" value={assembly.calculatedTotals.totalCost} />
             </div>
+            </div>
+              </>
+            )}
           </article>
         ))}
       </section>
+      </CollapsibleSection>
     </main>
+  );
+}
+
+type QuantityCalculatorResultKey = keyof QuantityCalculatorModes;
+
+type QuantityCalculatorResult = {
+  key: QuantityCalculatorResultKey;
+  label: string;
+  unit: string;
+  baseValue: number;
+  value: number;
+  formula: string;
+  appliesToEstimate: boolean;
+};
+
+function roundQuantity(value: number, decimals = 2) {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+function defaultWasteFactorForResult(
+  assembly: Assembly,
+  key: QuantityCalculatorResultKey,
+) {
+  const kind = assemblyCalculatorKind(assembly);
+
+  if (key === "concreteCy") {
+    const assemblyText = `${assembly.templateId} ${assembly.name}`.toLowerCase();
+
+    if (
+      assemblyText.includes("equipment") ||
+      assemblyText.includes("housekeeping") ||
+      assemblyText.includes("stair") ||
+      assemblyText.includes("sidewalk")
+    ) {
+      return 7;
+    }
+
+    if (kind === "slab") {
+      return 3;
+    }
+
+    if (kind === "metalDeck") {
+      return 5;
+    }
+
+    return 5;
+  }
+
+  if (key === "rebarTons") {
+    return kind === "wall" || kind === "column" ? 8 : 5;
+  }
+
+  if (key === "weldedWireFabricSf" || key === "wwfSheets") {
+    return kind === "slab" ? 10 : 12;
+  }
+
+  if (key === "vaporBarrierSf" || key === "vaporBarrierRolls") {
+    return 10;
+  }
+
+  if (key === "formworkLf") {
+    return 8;
+  }
+
+  if (key === "formworkSf") {
+    return kind === "wall" || kind === "column" ? 10 : 8;
+  }
+
+  if (key === "sawcutLf" || key === "expansionJointLf") {
+    return 5;
+  }
+
+  if (key === "waterstopLf") {
+    return 10;
+  }
+
+  if (key === "curingCompoundSf") {
+    return 5;
+  }
+
+  if (key === "dowelsCount") {
+    return 5;
+  }
+
+  if (key === "slabBolstersLf") {
+    return 10;
+  }
+
+  return 0;
+}
+
+function calculatorWasteFactor(
+  assembly: Assembly,
+  calculator: QuantityCalculator,
+  key: QuantityCalculatorResultKey,
+) {
+  const storedWaste = calculator.wasteFactors[key];
+
+  return typeof storedWaste === "number" && Number.isFinite(storedWaste)
+    ? Math.max(0, storedWaste)
+    : defaultWasteFactorForResult(assembly, key);
+}
+
+function withWaste(baseValue: number, wastePercent: number) {
+  return baseValue * (1 + wastePercent / 100);
+}
+
+function assemblyCalculatorKind(assembly: Assembly) {
+  const text = `${assembly.templateId} ${assembly.name}`.toLowerCase();
+
+  if (text.includes("footing") || text.includes("grade beam")) {
+    return "footing";
+  }
+
+  if (text.includes("wall")) {
+    return "wall";
+  }
+
+  if (text.includes("column") || text.includes("pier")) {
+    return "column";
+  }
+
+  if (text.includes("deck") || text.includes("elevated")) {
+    return "metalDeck";
+  }
+
+  return "slab";
+}
+
+function resultValue(
+  calculator: QuantityCalculator,
+  result: QuantityCalculatorResult,
+) {
+  return calculator.modes[result.key] === "manual"
+    ? calculator.overrides[result.key]
+    : result.value;
+}
+
+function calculateQuantityCalculatorResults(
+  assembly: Assembly,
+): QuantityCalculatorResult[] {
+  const calculator = cloneQuantityCalculator(assembly.quantityCalculator);
+  const inputs = calculator.inputs;
+  const kind = assemblyCalculatorKind(assembly);
+  const squareFeet = assembly.quantityInputs.squareFeet;
+  const linearFeet = assembly.quantityInputs.linearFeet;
+  const pourCount = Math.max(0, assembly.pourCount);
+  const results: QuantityCalculatorResult[] = [];
+
+  function add(result: Omit<QuantityCalculatorResult, "baseValue" | "value"> & { value: number }) {
+    const baseValue = roundQuantity(result.value);
+    const wastePercent = calculatorWasteFactor(assembly, calculator, result.key);
+
+    results.push({
+      ...result,
+      baseValue,
+      value: roundQuantity(withWaste(baseValue, wastePercent)),
+    });
+  }
+
+  if (kind === "footing") {
+    const widthFeet = inputs.footingWidthInches / 12;
+    const depthFeet = inputs.footingDepthInches / 12;
+    const concreteCy = linearFeet * widthFeet * depthFeet / 27;
+    const continuousRebarLf = linearFeet * inputs.continuousBarCount;
+    const tieCount =
+      inputs.stirrupTieSpacingInches > 0
+        ? Math.ceil((linearFeet * 12) / inputs.stirrupTieSpacingInches)
+        : 0;
+    const tieLf = tieCount * ((inputs.footingWidthInches + inputs.footingDepthInches) * 2 / 12);
+    const dowelLf = assembly.accessoryInputs.dowelsCount * 2;
+    const rebarLf = continuousRebarLf + tieLf + dowelLf;
+    const rebarTons = rebarLf * rebarWeightPerFoot[inputs.footingBarSize] / 2000;
+
+    add({
+      key: "concreteCy",
+      label: "Concrete volume",
+      unit: "CY",
+      value: concreteCy,
+      formula: "LF x width (ft) x depth (ft) / 27",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "linearFeet",
+      label: "Footing length",
+      unit: "LF",
+      value: linearFeet,
+      formula: "Existing LF quantity input",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "formworkLf",
+      label: "Approx. formwork",
+      unit: "LF",
+      value: linearFeet * 2,
+      formula: "Two sides x footing LF",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "rebarTons",
+      label: "Approx. reinforcing",
+      unit: "tons",
+      value: rebarTons,
+      formula: "Continuous bars + optional ties/dowels x bar weight",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "dowelsCount",
+      label: "Dowels",
+      unit: "EA",
+      value: assembly.accessoryInputs.dowelsCount,
+      formula: "Existing dowel count",
+      appliesToEstimate: true,
+    });
+  } else if (kind === "wall") {
+    const wallSf = linearFeet * inputs.wallHeightFeet;
+    const concreteCy = wallSf * inputs.wallThicknessInches / 324;
+    const verticalBarCount =
+      inputs.verticalBarSpacingInches > 0
+        ? Math.ceil((linearFeet * 12) / inputs.verticalBarSpacingInches) + 1
+        : 0;
+    const horizontalBarCount =
+      inputs.horizontalBarSpacingInches > 0
+        ? Math.ceil((inputs.wallHeightFeet * 12) / inputs.horizontalBarSpacingInches) + 1
+        : 0;
+    const rebarLf =
+      verticalBarCount * inputs.wallHeightFeet +
+      horizontalBarCount * linearFeet;
+    const rebarTons = rebarLf * rebarWeightPerFoot[inputs.footingBarSize] / 2000;
+
+    add({
+      key: "squareFeet",
+      label: "Wall area",
+      unit: "SF",
+      value: wallSf,
+      formula: "Wall LF x wall height",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "concreteCy",
+      label: "Concrete volume",
+      unit: "CY",
+      value: concreteCy,
+      formula: "Wall SF x thickness (in) / 324",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "formworkSf",
+      label: "Two-face formwork",
+      unit: "SF",
+      value: wallSf * 2,
+      formula: "Wall SF x two faces",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "rebarTons",
+      label: "Approx. reinforcing",
+      unit: "tons",
+      value: rebarTons,
+      formula: "Vertical + horizontal bars x bar weight",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "waterstopLf",
+      label: "Waterstop",
+      unit: "LF",
+      value: inputs.waterstopLf || assembly.accessoryInputs.waterstopLf,
+      formula: "Manual waterstop LF",
+      appliesToEstimate: true,
+    });
+  } else if (kind === "column") {
+    const count = inputs.pierColumnCount;
+    const height = inputs.pierColumnHeightFeet;
+    const isRound = inputs.columnFormOption === "round";
+    const concreteCy = isRound
+      ? Math.PI * (inputs.diameterInches / 24) ** 2 * height * count / 27
+      : (inputs.pierColumnWidthInches / 12) *
+        (inputs.pierColumnDepthInches / 12) *
+        height *
+        count /
+        27;
+    const formworkSf = isRound
+      ? Math.PI * (inputs.diameterInches / 12) * height * count
+      : ((inputs.pierColumnWidthInches + inputs.pierColumnDepthInches) * 2 / 12) *
+        height *
+        count;
+    const tieCount =
+      inputs.tieSpacingInches > 0
+        ? Math.ceil((height * 12) / inputs.tieSpacingInches) * count
+        : 0;
+    const tieLf = isRound
+      ? tieCount * Math.PI * (inputs.diameterInches / 12)
+      : tieCount * ((inputs.pierColumnWidthInches + inputs.pierColumnDepthInches) * 2 / 12);
+    const rebarLf = inputs.verticalBarCount * height * count + tieLf;
+    const rebarTons = rebarLf * rebarWeightPerFoot[inputs.columnBarSize] / 2000;
+
+    add({
+      key: "concreteCy",
+      label: "Concrete volume",
+      unit: "CY",
+      value: concreteCy,
+      formula: "Count x shape area x height / 27",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "formworkSf",
+      label: "Column formwork",
+      unit: "SF",
+      value: formworkSf,
+      formula: "Perimeter/circumference x height x count",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "rebarTons",
+      label: "Approx. reinforcing",
+      unit: "tons",
+      value: rebarTons,
+      formula: "Vertical bars + ties x bar weight",
+      appliesToEstimate: true,
+    });
+  } else {
+    const thickness =
+      kind === "metalDeck" ? inputs.slabThicknessInches : inputs.slabThicknessInches;
+    const concreteCy = squareFeet * thickness / 324;
+    const vaporBarrierSf = kind === "slab" ? squareFeet : 0;
+    const weldedWireFabricSf =
+      inputs.slabReinforcementOption === "wwf" ? squareFeet : 0;
+    const wwfSheets = weldedWireFabricSf > 0 ? Math.ceil(weldedWireFabricSf / 50) : 0;
+    const curingCompoundSf = kind === "slab" ? squareFeet : inputs.finishingSf || squareFeet;
+
+    add({
+      key: "squareFeet",
+      label: kind === "metalDeck" ? "Deck slab area" : "Slab area",
+      unit: "SF",
+      value: squareFeet,
+      formula: "Existing SF quantity input",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "concreteCy",
+      label: "Concrete volume",
+      unit: "CY",
+      value: concreteCy,
+      formula: "SF x thickness (in) / 324",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "vaporBarrierSf",
+      label: "Vapor barrier",
+      unit: "SF",
+      value: vaporBarrierSf,
+      formula: kind === "slab" ? "Slab SF" : "Not typical for deck slabs",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "vaporBarrierRolls",
+      label: "Vapor barrier rolls",
+      unit: "rolls",
+      value: vaporBarrierSf > 0 ? Math.ceil(vaporBarrierSf / 2000) : 0,
+      formula: "Vapor barrier SF / 2,000 SF per roll",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "weldedWireFabricSf",
+      label: "WWF",
+      unit: "SF",
+      value: weldedWireFabricSf,
+      formula: "Slab SF when WWF is selected",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "wwfSheets",
+      label: "WWF sheets",
+      unit: "sheets",
+      value: wwfSheets,
+      formula: "WWF SF / 50 SF per 5x10 sheet",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "sawcutLf",
+      label: "Sawcut",
+      unit: "LF",
+      value: assembly.accessoryInputs.sawcutLf,
+      formula: "Existing sawcut LF input",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "expansionJointLf",
+      label: "Expansion joint",
+      unit: "LF",
+      value: inputs.expansionJointLf,
+      formula: "Manual expansion joint LF",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "curingCompoundSf",
+      label: "Curing compound",
+      unit: "SF",
+      value: curingCompoundSf,
+      formula: "Finished slab SF",
+      appliesToEstimate: true,
+    });
+    add({
+      key: "slabBolstersLf",
+      label: "Slab bolsters/chairs",
+      unit: "LF",
+      value: weldedWireFabricSf > 0 ? weldedWireFabricSf / 5 : 0,
+      formula: "WWF SF / 5 estimating allowance",
+      appliesToEstimate: false,
+    });
+    add({
+      key: "pumpMobilizations",
+      label: "Pump mobilizations",
+      unit: "EA",
+      value: inputs.pumpRequired ? Math.max(1, pourCount) : 0,
+      formula: "Pump required uses pour count",
+      appliesToEstimate: true,
+    });
+  }
+
+  return results;
+}
+
+function applyQuantityCalculatorToAssembly(assembly: Assembly): Assembly {
+  const calculator = cloneQuantityCalculator(assembly.quantityCalculator);
+  const results = calculateQuantityCalculatorResults({
+    ...assembly,
+    quantityCalculator: calculator,
+  });
+  const values = results.reduce(
+    (resultMap, result) => ({
+      ...resultMap,
+      [result.key]: resultValue(calculator, result),
+    }),
+    {} as Record<QuantityCalculatorResultKey, number>,
+  );
+
+  return {
+    ...assembly,
+    fiberIncluded: assembly.fiberIncluded || calculator.inputs.slabReinforcementOption === "rebar",
+    quantityCalculator: calculator,
+    quantityInputs: {
+      ...assembly.quantityInputs,
+      concreteCy:
+        values.concreteCy !== undefined
+          ? values.concreteCy
+          : assembly.quantityInputs.concreteCy,
+      rebarTons:
+        values.rebarTons !== undefined
+          ? values.rebarTons
+          : assembly.quantityInputs.rebarTons,
+      squareFeet:
+        values.squareFeet !== undefined
+          ? values.squareFeet
+          : assembly.quantityInputs.squareFeet,
+      linearFeet:
+        values.linearFeet !== undefined
+          ? values.linearFeet
+          : assembly.quantityInputs.linearFeet,
+    },
+    accessoryInputs: {
+      ...assembly.accessoryInputs,
+      vaporBarrierSf:
+        values.vaporBarrierSf !== undefined
+          ? values.vaporBarrierSf
+          : assembly.accessoryInputs.vaporBarrierSf,
+      weldedWireFabricSf:
+        values.weldedWireFabricSf !== undefined
+          ? values.weldedWireFabricSf
+          : assembly.accessoryInputs.weldedWireFabricSf,
+      dowelsCount:
+        values.dowelsCount !== undefined
+          ? values.dowelsCount
+          : assembly.accessoryInputs.dowelsCount,
+      waterstopLf:
+        values.waterstopLf !== undefined
+          ? values.waterstopLf
+          : assembly.accessoryInputs.waterstopLf,
+      sawcutLf:
+        values.sawcutLf !== undefined
+          ? values.sawcutLf
+          : assembly.accessoryInputs.sawcutLf,
+      curingCompoundSf:
+        values.curingCompoundSf !== undefined
+          ? values.curingCompoundSf
+          : assembly.accessoryInputs.curingCompoundSf,
+    },
+    pumpTruckInputs: {
+      ...assembly.pumpTruckInputs,
+      mobilizations:
+        values.pumpMobilizations !== undefined
+          ? values.pumpMobilizations
+          : assembly.pumpTruckInputs.mobilizations,
+    },
+  };
+}
+
+function PrimaryTakeoffInputsPanel({
+  assembly,
+  isImportedQuantityLocked,
+  updateAssembly,
+  updateQuantityInput,
+}: {
+  assembly: Assembly;
+  isImportedQuantityLocked: (field: QuantityField) => boolean;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+  updateQuantityInput: (
+    assemblyId: string,
+    field: QuantityField,
+    value: string,
+  ) => void;
+}) {
+  const calculator = cloneQuantityCalculator(assembly.quantityCalculator);
+  const inputs = calculator.inputs;
+  const kind = assemblyCalculatorKind(assembly);
+  const calculatedResults = calculateQuantityCalculatorResults(assembly);
+  const formworkSf =
+    calculatedResults.find((result) => result.key === "formworkSf")?.value ?? 0;
+
+  function updateCalculatorInput<K extends keyof QuantityCalculatorInputs>(
+    field: K,
+    value: QuantityCalculatorInputs[K],
+  ) {
+    updateAssembly(assembly.id, (current) => {
+      const currentCalculator = cloneQuantityCalculator(current.quantityCalculator);
+
+      return {
+        ...current,
+        quantityCalculator: {
+          ...currentCalculator,
+          inputs: {
+            ...currentCalculator.inputs,
+            [field]: value,
+          },
+        },
+      };
+    });
+  }
+
+  function quantityInput(field: QuantityField, label = quantityFieldLabels[field]) {
+    return (
+      <NumberInput
+        key={field}
+        label={label}
+        imported={isImportedQuantityLocked(field)}
+        readOnly={isImportedQuantityLocked(field)}
+        required
+        missing={!hasAssemblyMajorQuantity(assembly)}
+        value={assembly.quantityInputs[field]}
+        onChange={(value) => updateQuantityInput(assembly.id, field, value)}
+      />
+    );
+  }
+
+  return (
+    <InputPanel title="Primary Takeoff Inputs">
+      {kind === "footing" ? (
+        <>
+          {quantityInput("linearFeet", "Length LF")}
+          <NumberInput
+            label="Width inches"
+            value={inputs.footingWidthInches}
+            onChange={(value) =>
+              updateCalculatorInput("footingWidthInches", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Depth inches"
+            value={inputs.footingDepthInches}
+            onChange={(value) =>
+              updateCalculatorInput("footingDepthInches", numberValue(value))
+            }
+          />
+          {quantityInput("concreteCy", "Concrete CY override")}
+          {quantityInput("rebarTons", "Rebar tons")}
+        </>
+      ) : null}
+
+      {kind === "slab" || kind === "metalDeck" ? (
+        <>
+          {quantityInput("squareFeet", kind === "metalDeck" ? "Deck slab SF" : "Slab SF")}
+          <NumberInput
+            label="Thickness inches"
+            value={inputs.slabThicknessInches}
+            onChange={(value) =>
+              updateCalculatorInput("slabThicknessInches", numberValue(value))
+            }
+          />
+          {quantityInput("concreteCy", "Concrete CY override")}
+          <NumberInput
+            label="Sawcut LF"
+            value={assembly.accessoryInputs.sawcutLf}
+            onChange={(value) =>
+              updateAssembly(assembly.id, (current) => ({
+                ...current,
+                accessoryInputs: {
+                  ...current.accessoryInputs,
+                  sawcutLf: numberValue(value),
+                },
+              }))
+            }
+          />
+          <NumberInput
+            label="Expansion joint LF"
+            value={inputs.expansionJointLf}
+            onChange={(value) =>
+              updateCalculatorInput("expansionJointLf", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Vapor barrier SF"
+            value={assembly.accessoryInputs.vaporBarrierSf}
+            onChange={(value) =>
+              updateAssembly(assembly.id, (current) => ({
+                ...current,
+                accessoryInputs: {
+                  ...current.accessoryInputs,
+                  vaporBarrierSf: numberValue(value),
+                },
+              }))
+            }
+          />
+          {quantityInput("rebarTons", "Rebar tons")}
+          <CalculatorSelect
+            label="WWF / rebar option"
+            value={inputs.slabReinforcementOption}
+            options={["none", "wwf", "rebar"]}
+            onChange={(value) =>
+              updateCalculatorInput(
+                "slabReinforcementOption",
+                value as SlabReinforcementOption,
+              )
+            }
+          />
+        </>
+      ) : null}
+
+      {kind === "wall" ? (
+        <>
+          {quantityInput("linearFeet", "Wall LF")}
+          <NumberInput
+            label="Height FT"
+            value={inputs.wallHeightFeet}
+            onChange={(value) =>
+              updateCalculatorInput("wallHeightFeet", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Thickness inches"
+            value={inputs.wallThicknessInches}
+            onChange={(value) =>
+              updateCalculatorInput("wallThicknessInches", numberValue(value))
+            }
+          />
+          {quantityInput("concreteCy", "Concrete CY override")}
+          <NumberInput
+            label="Formwork SF"
+            value={formworkSf}
+            readOnly
+            onChange={() => undefined}
+          />
+          {quantityInput("rebarTons", "Rebar tons")}
+          <NumberInput
+            label="Waterstop LF"
+            value={assembly.accessoryInputs.waterstopLf}
+            onChange={(value) =>
+              updateAssembly(assembly.id, (current) => ({
+                ...current,
+                accessoryInputs: {
+                  ...current.accessoryInputs,
+                  waterstopLf: numberValue(value),
+                },
+              }))
+            }
+          />
+        </>
+      ) : null}
+
+      {kind === "column" ? (
+        <>
+          <NumberInput
+            label="Count"
+            value={inputs.pierColumnCount}
+            onChange={(value) =>
+              updateCalculatorInput("pierColumnCount", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Diameter inches"
+            value={inputs.diameterInches}
+            onChange={(value) =>
+              updateCalculatorInput("diameterInches", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Width inches"
+            value={inputs.pierColumnWidthInches}
+            onChange={(value) =>
+              updateCalculatorInput("pierColumnWidthInches", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Depth inches"
+            value={inputs.pierColumnDepthInches}
+            onChange={(value) =>
+              updateCalculatorInput("pierColumnDepthInches", numberValue(value))
+            }
+          />
+          <NumberInput
+            label="Height/depth FT"
+            value={inputs.pierColumnHeightFeet}
+            onChange={(value) =>
+              updateCalculatorInput("pierColumnHeightFeet", numberValue(value))
+            }
+          />
+          {quantityInput("concreteCy", "Concrete CY override")}
+          {quantityInput("rebarTons", "Rebar tons")}
+        </>
+      ) : null}
+
+      {kind !== "footing" && kind !== "slab" && kind !== "metalDeck" && kind !== "wall" && kind !== "column"
+        ? assembly.typicalQuantityFields.map((field) => quantityInput(field))
+        : null}
+
+      <NumberInput
+        label="Number of pours"
+        value={assembly.pourCount}
+        onChange={(value) =>
+          updateAssembly(assembly.id, (current) => ({
+            ...current,
+            pourCount: numberValue(value),
+          }))
+        }
+      />
+    </InputPanel>
+  );
+}
+
+function QuantityCalculatorPanel({
+  assembly,
+  showInputFields = true,
+  updateAssembly,
+}: {
+  assembly: Assembly;
+  showInputFields?: boolean;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+}) {
+  const calculator = cloneQuantityCalculator(assembly.quantityCalculator);
+  const inputs = calculator.inputs;
+  const kind = assemblyCalculatorKind(assembly);
+  const results = calculateQuantityCalculatorResults({
+    ...assembly,
+    quantityCalculator: calculator,
+  });
+
+  function updateCalculatorInput<K extends keyof QuantityCalculatorInputs>(
+    field: K,
+    value: QuantityCalculatorInputs[K],
+  ) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      quantityCalculator: {
+        ...cloneQuantityCalculator(current.quantityCalculator),
+        inputs: {
+          ...cloneQuantityCalculator(current.quantityCalculator).inputs,
+          [field]: value,
+        },
+      },
+    }));
+  }
+
+  function updateCalculatorMode(
+    key: QuantityCalculatorResultKey,
+    mode: QuantityCalcMode,
+  ) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      quantityCalculator: {
+        ...cloneQuantityCalculator(current.quantityCalculator),
+        modes: {
+          ...cloneQuantityCalculator(current.quantityCalculator).modes,
+          [key]: mode,
+        },
+      },
+    }));
+  }
+
+  function updateCalculatorOverride(
+    key: QuantityCalculatorResultKey,
+    value: string,
+  ) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      quantityCalculator: {
+        ...cloneQuantityCalculator(current.quantityCalculator),
+        overrides: {
+          ...cloneQuantityCalculator(current.quantityCalculator).overrides,
+          [key]: numberValue(value),
+        },
+      },
+    }));
+  }
+
+  function updateCalculatorWasteFactor(
+    key: QuantityCalculatorResultKey,
+    value: string,
+  ) {
+    updateAssembly(assembly.id, (current) => {
+      const currentCalculator = cloneQuantityCalculator(current.quantityCalculator);
+
+      return {
+        ...current,
+        quantityCalculator: {
+          ...currentCalculator,
+          wasteFactors: {
+            ...currentCalculator.wasteFactors,
+            [key]: numberValue(value),
+          },
+        },
+      };
+    });
+  }
+
+  return (
+    <section className="rounded-lg border border-durata-green/20 bg-durata-green/5 p-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-base font-semibold text-concrete-900">
+            Calculated Quantities
+          </h3>
+          <p className="mt-1 text-sm text-concrete-600">
+            Final quantities include waste. Verify project-specific conditions.
+          </p>
+        </div>
+        <button
+          className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-durata-green-dark"
+          type="button"
+          onClick={() =>
+            updateAssembly(assembly.id, (current) =>
+              applyQuantityCalculatorToAssembly(current),
+            )
+          }
+        >
+          Apply calculated quantities
+        </button>
+      </div>
+
+      {showInputFields ? (
+      <div className="mt-4 rounded-md border border-concrete-100 bg-white p-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+          Assembly calculator inputs
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {kind === "footing" ? (
+            <>
+              <NumberInput
+                label="Footing width inches"
+                value={inputs.footingWidthInches}
+                onChange={(value) =>
+                  updateCalculatorInput("footingWidthInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Footing depth inches"
+                value={inputs.footingDepthInches}
+                onChange={(value) =>
+                  updateCalculatorInput("footingDepthInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Continuous bars"
+                value={inputs.continuousBarCount}
+                onChange={(value) =>
+                  updateCalculatorInput("continuousBarCount", numberValue(value))
+                }
+              />
+              <CalculatorSelect
+                label="Bar size"
+                value={inputs.footingBarSize}
+                options={["#3", "#4", "#5", "#6", "#7", "#8"]}
+                onChange={(value) =>
+                  updateCalculatorInput("footingBarSize", value as BarSize)
+                }
+              />
+              <NumberInput
+                label="Stirrup/tie spacing inches"
+                value={inputs.stirrupTieSpacingInches}
+                onChange={(value) =>
+                  updateCalculatorInput("stirrupTieSpacingInches", numberValue(value))
+                }
+              />
+            </>
+          ) : null}
+
+          {kind === "slab" || kind === "metalDeck" ? (
+            <>
+              <NumberInput
+                label="Slab thickness inches"
+                value={inputs.slabThicknessInches}
+                onChange={(value) =>
+                  updateCalculatorInput("slabThicknessInches", numberValue(value))
+                }
+              />
+              <CalculatorSelect
+                label="Reinforcement option"
+                value={inputs.slabReinforcementOption}
+                options={["none", "wwf", "rebar"]}
+                onChange={(value) =>
+                  updateCalculatorInput(
+                    "slabReinforcementOption",
+                    value as SlabReinforcementOption,
+                  )
+                }
+              />
+              <NumberInput
+                label="Expansion joint LF"
+                value={inputs.expansionJointLf}
+                onChange={(value) =>
+                  updateCalculatorInput("expansionJointLf", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Finishing SF"
+                value={inputs.finishingSf}
+                onChange={(value) =>
+                  updateCalculatorInput("finishingSf", numberValue(value))
+                }
+              />
+              <Checkbox
+                label="Pump required"
+                checked={inputs.pumpRequired}
+                onChange={(checked) => updateCalculatorInput("pumpRequired", checked)}
+              />
+            </>
+          ) : null}
+
+          {kind === "wall" ? (
+            <>
+              <NumberInput
+                label="Wall height FT"
+                value={inputs.wallHeightFeet}
+                onChange={(value) =>
+                  updateCalculatorInput("wallHeightFeet", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Wall thickness inches"
+                value={inputs.wallThicknessInches}
+                onChange={(value) =>
+                  updateCalculatorInput("wallThicknessInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Vertical bar spacing inches"
+                value={inputs.verticalBarSpacingInches}
+                onChange={(value) =>
+                  updateCalculatorInput("verticalBarSpacingInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Horizontal bar spacing inches"
+                value={inputs.horizontalBarSpacingInches}
+                onChange={(value) =>
+                  updateCalculatorInput("horizontalBarSpacingInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Waterstop LF"
+                value={inputs.waterstopLf}
+                onChange={(value) =>
+                  updateCalculatorInput("waterstopLf", numberValue(value))
+                }
+              />
+            </>
+          ) : null}
+
+          {kind === "column" ? (
+            <>
+              <NumberInput
+                label="Pier/column count"
+                value={inputs.pierColumnCount}
+                onChange={(value) =>
+                  updateCalculatorInput("pierColumnCount", numberValue(value))
+                }
+              />
+              <CalculatorSelect
+                label="Column form"
+                value={inputs.columnFormOption}
+                options={["rectangular", "round"]}
+                onChange={(value) =>
+                  updateCalculatorInput("columnFormOption", value as ColumnFormOption)
+                }
+              />
+              <NumberInput
+                label="Diameter inches"
+                value={inputs.diameterInches}
+                onChange={(value) =>
+                  updateCalculatorInput("diameterInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Width inches"
+                value={inputs.pierColumnWidthInches}
+                onChange={(value) =>
+                  updateCalculatorInput("pierColumnWidthInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Depth inches"
+                value={inputs.pierColumnDepthInches}
+                onChange={(value) =>
+                  updateCalculatorInput("pierColumnDepthInches", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Height/depth FT"
+                value={inputs.pierColumnHeightFeet}
+                onChange={(value) =>
+                  updateCalculatorInput("pierColumnHeightFeet", numberValue(value))
+                }
+              />
+              <NumberInput
+                label="Vertical bars"
+                value={inputs.verticalBarCount}
+                onChange={(value) =>
+                  updateCalculatorInput("verticalBarCount", numberValue(value))
+                }
+              />
+              <CalculatorSelect
+                label="Bar size"
+                value={inputs.columnBarSize}
+                options={["#3", "#4", "#5", "#6", "#7", "#8"]}
+                onChange={(value) =>
+                  updateCalculatorInput("columnBarSize", value as BarSize)
+                }
+              />
+              <NumberInput
+                label="Tie spacing inches"
+                value={inputs.tieSpacingInches}
+                onChange={(value) =>
+                  updateCalculatorInput("tieSpacingInches", numberValue(value))
+                }
+              />
+            </>
+          ) : null}
+        </div>
+      </div>
+      ) : null}
+
+      <div className="mt-4 overflow-hidden rounded-md border border-concrete-100 bg-white">
+        <div className="grid grid-cols-12 gap-2 border-b border-concrete-100 bg-concrete-50 px-3 py-2 text-xs font-semibold uppercase tracking-wide text-concrete-500">
+          <span className="col-span-2">Quantity</span>
+          <span className="col-span-2">Formula note</span>
+          <span className="col-span-1">Base</span>
+          <span className="col-span-2">Waste</span>
+          <span className="col-span-1">Final</span>
+          <span className="col-span-2">Mode</span>
+          <span className="col-span-2">Override</span>
+        </div>
+        {results.map((result) => {
+          const mode = calculator.modes[result.key];
+          const selectedValue = resultValue(calculator, result);
+          const wastePercent = calculatorWasteFactor(assembly, calculator, result.key);
+
+          return (
+            <div
+              className="grid grid-cols-12 items-center gap-2 border-b border-concrete-100 px-3 py-2 last:border-b-0"
+              key={result.key}
+            >
+              <div className="col-span-2">
+                <p className="text-sm font-semibold text-concrete-900">
+                  {result.label}
+                </p>
+                {result.appliesToEstimate ? (
+                  <p className="text-xs text-durata-green">Applies to estimate</p>
+                ) : (
+                  <p className="text-xs text-concrete-500">Reference quantity</p>
+                )}
+              </div>
+              <p className="col-span-2 text-xs text-concrete-600">
+                {result.formula}
+              </p>
+              <p className="col-span-1 text-sm font-semibold text-concrete-900">
+                {roundQuantity(result.baseValue)} {result.unit}
+              </p>
+              <div className="col-span-2">
+                <NumberInput
+                  label={`${result.label} waste %`}
+                  value={wastePercent}
+                  onChange={(value) => updateCalculatorWasteFactor(result.key, value)}
+                />
+                {wastePercent === 0 ? (
+                  <p className="mt-1 text-xs font-semibold text-amber-700">
+                    No waste carried for this item.
+                  </p>
+                ) : null}
+              </div>
+              <p className="col-span-1 text-sm font-semibold text-concrete-900">
+                {roundQuantity(result.value)} {result.unit}
+              </p>
+              <label className="col-span-2">
+                <span className="sr-only">{result.label} mode</span>
+                <select
+                  className="h-10 w-full rounded-md border border-concrete-100 px-2 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+                  value={mode}
+                  onChange={(event) =>
+                    updateCalculatorMode(
+                      result.key,
+                      event.target.value as QuantityCalcMode,
+                    )
+                  }
+                >
+                  <option value="auto">Auto calculated</option>
+                  <option value="manual">Manual override</option>
+                </select>
+              </label>
+              <div className="col-span-2">
+                <NumberInput
+                  label={`${result.label} override`}
+                  value={mode === "manual" ? selectedValue : calculator.overrides[result.key]}
+                  disabled={mode !== "manual"}
+                  onChange={(value) => updateCalculatorOverride(result.key, value)}
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function CalculatorSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <label className="space-y-2 text-sm font-medium text-concrete-900">
+      <span>{label}</span>
+      <select
+        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      >
+        {options.map((option) => (
+          <option key={option} value={option}>
+            {option}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function ConcreteAddersFiberPanel({
+  assembly,
+  rates,
+  defaultPricingSourceTag,
+  updateAssembly,
+}: {
+  assembly: Assembly;
+  rates: DefaultRateTable;
+  defaultPricingSourceTag: PricingSourceTag;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+}) {
+  const disabled = assembly.pricingMode === "subcontractedTurnkey";
+  const selectedAdditiveTotal = assembly.selectedConcreteAdditives.reduce(
+    (total, additive) => total + (rates.concreteAdditivePrices[additive] ?? 0),
+    0,
+  );
+  const selectedFiberCost = assembly.fiberIncluded ? assembly.fiberCostPerCy : 0;
+
+  function toggleAdditive(additive: ConcreteAdditiveKey, checked: boolean) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      selectedConcreteAdditives: checked
+        ? Array.from(new Set([...current.selectedConcreteAdditives, additive]))
+        : current.selectedConcreteAdditives.filter((item) => item !== additive),
+    }));
+  }
+
+  function updateFiberType(fiber: FiberReinforcementKey) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      selectedFiberType: fiber,
+      fiberCostPerCy: rates.fiberReinforcementPrices[fiber],
+    }));
+  }
+
+  function applyAddersToConcreteUnitCost() {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      unitCosts: {
+        ...current.unitCosts,
+        concretePerCy:
+          current.unitCosts.concretePerCy + selectedAdditiveTotal + selectedFiberCost,
+      },
+    }));
+  }
+
+  return (
+    <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+        Concrete Mix Adders / Fiber / Accessories
+      </h3>
+      <p className="mt-1 text-xs text-concrete-500">
+        Template pricing is a starting reference only. Verify against supplier
+        quotes and project specifications.
+      </p>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        {concreteAdditiveOptions.map((additive) => (
+          <Checkbox
+            key={additive}
+            label={`${concreteAdditiveLabels[additive]} (${money(
+              rates.concreteAdditivePrices[additive],
+            )}/CY)`}
+            checked={assembly.selectedConcreteAdditives.includes(additive)}
+            disabled={disabled}
+            onChange={(checked) => toggleAdditive(additive, checked)}
+          />
+        ))}
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+        <Checkbox
+          label="Fiber included?"
+          checked={assembly.fiberIncluded}
+          disabled={disabled}
+          onChange={(checked) =>
+            updateAssembly(assembly.id, (current) => ({
+              ...current,
+              fiberIncluded: checked,
+            }))
+          }
+        />
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Fiber type</span>
+          <select
+            className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green disabled:bg-concrete-100"
+            disabled={disabled || !assembly.fiberIncluded}
+            value={assembly.selectedFiberType}
+            onChange={(event) =>
+              updateFiberType(event.target.value as FiberReinforcementKey)
+            }
+          >
+            {fiberReinforcementOptions.map((fiber) => (
+              <option key={fiber} value={fiber}>
+                {fiberReinforcementLabels[fiber]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <NumberInput
+          label="Fiber $/CY"
+          value={assembly.fiberCostPerCy}
+          sourceTag={costSourceTag(
+            assembly.fiberCostPerCy,
+            rates.fiberReinforcementPrices[assembly.selectedFiberType],
+            defaultPricingSourceTag,
+          )}
+          disabled={disabled || !assembly.fiberIncluded}
+          formatOnBlur
+          onChange={(value) =>
+            updateAssembly(assembly.id, (current) => ({
+              ...current,
+              fiberCostPerCy: numberValue(value),
+            }))
+          }
+        />
+      </div>
+      <div className="mt-4 flex flex-wrap items-center gap-3">
+        <button
+          className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
+          disabled={disabled || selectedAdditiveTotal + selectedFiberCost <= 0}
+          type="button"
+          onClick={applyAddersToConcreteUnitCost}
+        >
+          Apply {money(selectedAdditiveTotal + selectedFiberCost)}/CY to concrete
+          $/CY
+        </button>
+        <p className="text-xs text-concrete-500">
+          Selected adders are advisory until applied or manually included in the
+          concrete $/CY override.
+        </p>
+      </div>
+    </div>
   );
 }
 
 function AccessoryInputsPanel({
   assembly,
+  rates,
+  defaultPricingSourceTag,
   updateAssembly,
 }: {
   assembly: Assembly;
+  rates: DefaultRateTable;
+  defaultPricingSourceTag: PricingSourceTag;
   updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
 }) {
   const disabled = assembly.pricingMode === "subcontractedTurnkey";
+  const [selectedMaterial, setSelectedMaterial] =
+    useState<AccessoryMaterialKey>("mesh6x6W14");
+  const selectedMaterialPrice = rates.accessoryMaterialPrices[selectedMaterial];
+  const selectedMaterialTarget = accessoryMaterialTarget(selectedMaterial);
+  const selectedMaterialPerSf = accessoryMaterialPerSf(
+    selectedMaterial,
+    selectedMaterialPrice,
+  );
+  const appliedMaterialUnitCost =
+    selectedMaterialTarget && selectedMaterialPerSf !== null
+      ? selectedMaterialPerSf
+      : selectedMaterialTarget
+        ? selectedMaterialPrice
+        : null;
 
   function updateInput(field: keyof AccessoryInputs, value: string) {
     updateAssembly(assembly.id, (current) => ({
@@ -3302,8 +6710,95 @@ function AccessoryInputsPanel({
     }));
   }
 
+  function applySelectedMaterialToAccessoryCost() {
+    if (!selectedMaterialTarget || appliedMaterialUnitCost === null) {
+      return;
+    }
+
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      unitCosts: {
+        ...current.unitCosts,
+        accessories: {
+          ...current.unitCosts.accessories,
+          [selectedMaterialTarget]: appliedMaterialUnitCost,
+        },
+      },
+    }));
+  }
+
+  function addSelectedMaterialAsAllowance() {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      accessoryInputs: {
+        ...current.accessoryInputs,
+        embedsAllowance:
+          current.accessoryInputs.embedsAllowance + selectedMaterialPrice,
+      },
+    }));
+  }
+
   return (
     <InputPanel title="Accessories">
+      <div className="space-y-3 rounded-md border border-concrete-100 bg-white p-3 sm:col-span-2">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="text-sm font-semibold text-concrete-900">
+              White Cap accessory/material helper
+            </p>
+            <p className="mt-1 text-xs text-concrete-500">
+              White Cap defaults are quote-based and should be verified before bid.
+            </p>
+          </div>
+          <p className="rounded-full bg-concrete-50 px-3 py-1 text-xs font-semibold text-concrete-600">
+            {accessoryMaterialGroups[selectedMaterial]}
+          </p>
+        </div>
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Material default</span>
+          <select
+            className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green disabled:bg-concrete-100"
+            disabled={disabled}
+            value={selectedMaterial}
+            onChange={(event) =>
+              setSelectedMaterial(event.target.value as AccessoryMaterialKey)
+            }
+          >
+            {accessoryMaterialOptions.map((material) => (
+              <option key={material} value={material}>
+                {accessoryMaterialLabels[material]} -{" "}
+                {money(rates.accessoryMaterialPrices[material])}/
+                {accessoryMaterialUnits[material]}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="flex flex-wrap items-center gap-3">
+          {selectedMaterialTarget && appliedMaterialUnitCost !== null ? (
+            <button
+              className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900 disabled:cursor-not-allowed disabled:bg-concrete-300"
+              disabled={disabled}
+              type="button"
+              onClick={applySelectedMaterialToAccessoryCost}
+            >
+              Apply to {accessoryCostLabels[selectedMaterialTarget]} (
+              {money(appliedMaterialUnitCost)})
+            </button>
+          ) : null}
+          <button
+            className="rounded-md border border-concrete-100 px-3 py-2 text-xs font-semibold text-concrete-900 hover:bg-concrete-50 disabled:cursor-not-allowed disabled:bg-concrete-100"
+            disabled={disabled}
+            type="button"
+            onClick={addSelectedMaterialAsAllowance}
+          >
+            Add {money(selectedMaterialPrice)} as accessory allowance
+          </button>
+          <p className="text-xs text-concrete-500">
+            Material defaults are references. Assembly unit costs and allowances
+            remain editable.
+          </p>
+        </div>
+      </div>
       {accessoryInputCostPairs
         .filter((pair) => assembly.typicalAccessoryFields.includes(pair.input))
         .flatMap((pair) => {
@@ -3313,6 +6808,7 @@ function AccessoryInputsPanel({
               label={accessoryFieldLabels[pair.input]}
               value={assembly.accessoryInputs[pair.input]}
               disabled={disabled}
+              formatOnBlur={pair.input === "embedsAllowance"}
               onChange={(value) => updateInput(pair.input, value)}
             />
           );
@@ -3329,7 +6825,13 @@ function AccessoryInputsPanel({
               key={cost}
               label={accessoryCostLabels[cost]}
               value={assembly.unitCosts.accessories[cost]}
+              sourceTag={costSourceTag(
+                assembly.unitCosts.accessories[cost],
+                accessoryCostsFromRates(rates)[cost],
+                defaultPricingSourceTag,
+              )}
               disabled={disabled}
+              formatOnBlur
               onChange={(value) => updateCost(cost, value)}
             />,
           ];
@@ -3340,15 +6842,16 @@ function AccessoryInputsPanel({
 
 function PumpAndTaxPanel({
   assembly,
-  pumpPricingMode,
+  pumpPricingMode: _pumpPricingMode,
+  pumpCostSourceTag,
   updateAssembly,
 }: {
   assembly: Assembly;
   pumpPricingMode: PumpPricingMode;
+  pumpCostSourceTag: PricingSourceTag;
   updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
 }) {
   const turnkey = assembly.pricingMode === "subcontractedTurnkey";
-  const projectPumpMode = pumpPricingMode === "project";
 
   function updatePump(field: keyof PumpTruckInputs, value: string | boolean) {
     updateAssembly(assembly.id, (current) => ({
@@ -3373,9 +6876,12 @@ function PumpAndTaxPanel({
   return (
     <div className="space-y-5">
       <InputPanel title="Pump Trucks">
-        <NumberInput label="Pump mobilizations" value={assembly.pumpTruckInputs.mobilizations} disabled={turnkey || projectPumpMode || assembly.pumpTruckInputs.tiedToPourCount} onChange={(value) => updatePump("mobilizations", value)} />
-        <NumberInput label="Cost per pump mob" value={assembly.pumpTruckInputs.costPerMobilization} disabled={turnkey || projectPumpMode} onChange={(value) => updatePump("costPerMobilization", value)} />
-        <Checkbox label="Tie pump mobilizations to pour count" checked={assembly.pumpTruckInputs.tiedToPourCount} disabled={turnkey || projectPumpMode} onChange={(checked) => updatePump("tiedToPourCount", checked)} />
+        <p className="text-sm font-semibold text-concrete-700 sm:col-span-2">
+          Pump mobilizations should be set per assembly (recommended).
+        </p>
+        <NumberInput label="Pump mobilizations" value={assembly.pumpTruckInputs.mobilizations} disabled={turnkey} onChange={(value) => updatePump("mobilizations", value)} />
+        <NumberInput label="Cost per pump mob" value={assembly.pumpTruckInputs.costPerMobilization} sourceTag={pumpCostSourceTag} disabled={turnkey} formatOnBlur onChange={(value) => updatePump("costPerMobilization", value)} />
+        <Checkbox label="Tie pump mobilizations to pour count" checked={assembly.pumpTruckInputs.tiedToPourCount} disabled={turnkey} onChange={(checked) => updatePump("tiedToPourCount", checked)} />
         <div className="rounded-md border border-concrete-100 bg-concrete-50 p-3">
           <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
             Total pump cost
@@ -3385,12 +6891,6 @@ function PumpAndTaxPanel({
           </p>
         </div>
       </InputPanel>
-      {projectPumpMode ? (
-        <p className="text-sm text-concrete-500">
-          Project-level pump pricing is active, so this assembly pump cost is
-          not included in the estimate total.
-        </p>
-      ) : null}
 
       <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
@@ -3497,6 +6997,7 @@ function SlabOptionsPanel({
               label="Stone unit cost"
               value={assembly.slabSubgradeInputs.stoneBaseUnitCost}
               disabled={!assembly.slabSubgradeInputs.stoneBaseEnabled}
+              formatOnBlur
               onChange={(value) => updateSubgrade("stoneBaseUnitCost", value)}
             />
           </div>
@@ -3512,6 +7013,7 @@ function SlabOptionsPanel({
             label="Grading/prep allowance"
             value={assembly.slabSubgradeInputs.gradingPrepAllowance}
             disabled={!assembly.slabSubgradeInputs.gradingPrepEnabled}
+            formatOnBlur
             onChange={(value) => updateSubgrade("gradingPrepAllowance", value)}
           />
           <Checkbox
@@ -3525,6 +7027,7 @@ function SlabOptionsPanel({
             label="Compaction/proof roll allowance"
             value={assembly.slabSubgradeInputs.compactionProofRollAllowance}
             disabled={!assembly.slabSubgradeInputs.compactionProofRollEnabled}
+            formatOnBlur
             onChange={(value) =>
               updateSubgrade("compactionProofRollAllowance", value)
             }
@@ -3768,12 +7271,14 @@ function ProjectPumpPanel({
   mode,
   projectPourCount,
   pumpInputs,
+  pumpCostSourceTag,
   onModeChange,
   onPumpChange,
 }: {
   mode: PumpPricingMode;
   projectPourCount: number;
   pumpInputs: PumpTruckInputs;
+  pumpCostSourceTag: PricingSourceTag;
   onModeChange: (mode: PumpPricingMode) => void;
   onPumpChange: (field: keyof PumpTruckInputs, value: string | boolean) => void;
 }) {
@@ -3791,8 +7296,8 @@ function ProjectPumpPanel({
             value={mode}
             onChange={(event) => onModeChange(event.target.value as PumpPricingMode)}
           >
-            <option value="project">Project level</option>
-            <option value="assembly">Per assembly</option>
+            <option value="assembly">Per assembly (recommended)</option>
+            <option value="project">Project-level override</option>
           </select>
         </label>
         <NumberInput
@@ -3804,7 +7309,9 @@ function ProjectPumpPanel({
         <NumberInput
           label="Cost per pump mob"
           value={pumpInputs.costPerMobilization}
+          sourceTag={pumpCostSourceTag}
           disabled={mode !== "project"}
+          formatOnBlur
           onChange={(value) => onPumpChange("costPerMobilization", value)}
         />
         <div className="rounded-md border border-concrete-100 bg-concrete-50 p-3">
@@ -3828,20 +7335,38 @@ function ProjectPumpPanel({
       </div>
       {mode === "project" ? (
         <p className="mt-3 text-sm text-concrete-500">
-          Assembly pump inputs are disabled while project-level pump pricing is
-          active, which prevents accidental double counting.
+          Project-level pump mobilizations are an override. Use carefully.
         </p>
-      ) : null}
+      ) : (
+        <p className="mt-3 text-sm text-concrete-500">
+          Total pump cost is based on the sum of assembly pump mobilizations.
+        </p>
+      )}
     </section>
   );
 }
 
 function RateTableEditor({
   rates,
+  defaultPricingSourceTag,
   onChange,
+  onConcreteMixChange,
+  onAccessoryMaterialChange,
+  onConcreteAdditiveChange,
+  onFiberReinforcementChange,
+  onAdditionalAccessoryChange,
 }: {
   rates: DefaultRateTable;
+  defaultPricingSourceTag: PricingSourceTag;
   onChange: (field: keyof DefaultRateTable, value: string) => void;
+  onConcreteMixChange: (mix: ConcreteMixKey, value: string) => void;
+  onAccessoryMaterialChange: (material: AccessoryMaterialKey, value: string) => void;
+  onConcreteAdditiveChange: (additive: ConcreteAdditiveKey, value: string) => void;
+  onFiberReinforcementChange: (fiber: FiberReinforcementKey, value: string) => void;
+  onAdditionalAccessoryChange: (
+    accessory: AdditionalAccessoryKey,
+    value: string,
+  ) => void;
 }) {
   return (
     <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
@@ -3858,23 +7383,112 @@ function RateTableEditor({
       </div>
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {defaultRateLabels.map((rate) => (
-          <label
+          <NumberInput
             key={rate.key}
-            className="space-y-2 text-sm font-medium text-concrete-900"
-          >
-            <span>
-              {rate.label} <span className="text-concrete-500">{rate.unit}</span>
-            </span>
-            <input
-              className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
-              min="0"
-              step="0.01"
-              type="number"
-              value={rates[rate.key]}
-              onChange={(event) => onChange(rate.key, event.target.value)}
-            />
-          </label>
+            label={`${rate.label} ${rate.unit}`}
+            value={rates[rate.key]}
+            sourceTag={defaultPricingSourceTag}
+            formatOnBlur
+            onChange={(value) => onChange(rate.key, value)}
+          />
         ))}
+      </div>
+      <div className="mt-5 rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Concrete Mix Pricing
+        </h3>
+        <p className="mt-1 text-sm text-concrete-500">
+          Project defaults used when an assembly mix is selected. Assemblies can
+          still override concrete $/CY manually.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {concreteMixOptions.map((mix) => (
+            <NumberInput
+              key={mix}
+              label={`${concreteMixLabels[mix]} $/CY`}
+              value={rates.concreteMixPrices[mix]}
+              sourceTag={defaultPricingSourceTag}
+              formatOnBlur
+              onChange={(value) => onConcreteMixChange(mix, value)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="mt-5 rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Accessory / Material Pricing Defaults
+        </h3>
+        <p className="mt-1 text-sm text-concrete-500">
+          White Cap defaults are quote-based and should be verified before bid.
+          All prices are editable and can be overridden at the assembly level.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {accessoryMaterialOptions.map((material) => (
+            <NumberInput
+              key={material}
+              label={`${accessoryMaterialLabels[material]} $/${accessoryMaterialUnits[material]}`}
+              value={rates.accessoryMaterialPrices[material]}
+              sourceTag={defaultPricingSourceTag}
+              formatOnBlur
+              onChange={(value) => onAccessoryMaterialChange(material, value)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="mt-5 rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Concrete Additives / Mix Adders
+        </h3>
+        <p className="mt-1 text-sm text-concrete-500">
+          Template pricing is a starting reference only. Verify against supplier
+          quotes and project specifications.
+        </p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {concreteAdditiveOptions.map((additive) => (
+            <NumberInput
+              key={additive}
+              label={`${concreteAdditiveLabels[additive]} $/CY`}
+              value={rates.concreteAdditivePrices[additive]}
+              sourceTag={defaultPricingSourceTag}
+              formatOnBlur
+              onChange={(value) => onConcreteAdditiveChange(additive, value)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="mt-5 rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Fiber Reinforcement
+        </h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {fiberReinforcementOptions.map((fiber) => (
+            <NumberInput
+              key={fiber}
+              label={`${fiberReinforcementLabels[fiber]} $/CY`}
+              value={rates.fiberReinforcementPrices[fiber]}
+              sourceTag={defaultPricingSourceTag}
+              formatOnBlur
+              onChange={(value) => onFiberReinforcementChange(fiber, value)}
+            />
+          ))}
+        </div>
+      </div>
+      <div className="mt-5 rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Additional Accessories
+        </h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {additionalAccessoryOptions.map((accessory) => (
+            <NumberInput
+              key={accessory}
+              label={`${additionalAccessoryLabels[accessory]} $/${additionalAccessoryUnits[accessory]}`}
+              value={rates.additionalAccessoryPrices[accessory]}
+              sourceTag={defaultPricingSourceTag}
+              formatOnBlur
+              onChange={(value) => onAdditionalAccessoryChange(accessory, value)}
+            />
+          ))}
+        </div>
       </div>
     </section>
   );
@@ -3900,6 +7514,50 @@ function TagList({ label, values }: { label: string; values: string[] }) {
   );
 }
 
+function ChallengeList({
+  title,
+  items,
+  emptyText,
+}: {
+  title: string;
+  items: string[];
+  emptyText: string;
+}) {
+  return (
+    <div className="rounded-md bg-white p-3">
+      <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+        {title}
+      </p>
+      {items.length > 0 ? (
+        <ul className="mt-2 space-y-1 text-sm font-medium text-amber-800">
+          {items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      ) : (
+        <p className="mt-2 text-sm font-medium text-emerald-700">{emptyText}</p>
+      )}
+    </div>
+  );
+}
+
+function AssemblyDetailsSection({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <details className="mt-5 rounded-lg border border-concrete-100 bg-white p-4">
+      <summary className="cursor-pointer text-sm font-semibold uppercase tracking-wide text-durata-green">
+        {title}
+      </summary>
+      <div className="mt-4 grid gap-5 xl:grid-cols-2">{children}</div>
+    </details>
+  );
+}
+
 function InputPanel({
   title,
   children,
@@ -3917,26 +7575,75 @@ function InputPanel({
   );
 }
 
+function CollapsibleSection({
+  title,
+  open,
+  onToggle,
+  children,
+  className = "",
+}: {
+  title: string;
+  open: boolean;
+  onToggle: () => void;
+  children: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <section
+      className={`rounded-lg border border-concrete-100 bg-white shadow-sm ${className}`}
+    >
+      <button
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left"
+        type="button"
+        onClick={onToggle}
+      >
+        <h2 className="text-xl font-semibold text-concrete-900">{title}</h2>
+        <span className="rounded-md border border-concrete-100 px-3 py-1 text-xs font-semibold text-concrete-700">
+          {open ? "Collapse" : "Expand"}
+        </span>
+      </button>
+      {open ? <div className="border-t border-concrete-100 p-5">{children}</div> : null}
+    </section>
+  );
+}
+
 function TextInput({
   label,
   value,
   onChange,
   type = "text",
+  required = false,
+  missing = false,
 }: {
   label: string;
   value: string;
   onChange: (value: string) => void;
   type?: string;
+  required?: boolean;
+  missing?: boolean;
 }) {
   return (
     <label className="space-y-2 text-sm font-medium text-concrete-900">
-      <span>{label}</span>
+      <span className="flex items-center gap-2">
+        {label}
+        {required ? (
+          <span className="text-xs font-semibold text-amber-700">Required</span>
+        ) : null}
+      </span>
       <input
-        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+        className={`h-11 w-full rounded-md border px-3 text-sm outline-none focus:border-durata-green ${
+          missing ? "border-amber-300 bg-amber-50" : "border-concrete-100"
+        }`}
         type={type}
         value={value}
         onChange={(event) => onChange(event.target.value)}
       />
+      {missing ? (
+        <p className="text-xs font-semibold text-amber-700">
+          Required before proposal.
+        </p>
+      ) : null}
     </label>
   );
 }
@@ -3945,38 +7652,156 @@ function NumberInput({
   label,
   value,
   onChange,
+  sourceTag,
   disabled = false,
   readOnly = false,
   imported = false,
+  formatOnBlur = false,
+  required = false,
+  missing = false,
+  allowNegative = false,
 }: {
   label: string;
   value: number;
   onChange: (value: string) => void;
+  sourceTag?: PricingSourceTag;
   disabled?: boolean;
   readOnly?: boolean;
   imported?: boolean;
+  formatOnBlur?: boolean;
+  required?: boolean;
+  missing?: boolean;
+  allowNegative?: boolean;
 }) {
+  const [displayValue, setDisplayValue] = useState(
+    formatOnBlur ? value.toFixed(2) : String(value),
+  );
+  const [isFocused, setIsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!isFocused) {
+      setDisplayValue(formatOnBlur ? value.toFixed(2) : String(value));
+    }
+  }, [formatOnBlur, isFocused, value]);
+
+  function normalizeInput(rawValue: string) {
+    if (rawValue === "") {
+      return "";
+    }
+
+    const unsignedValue = allowNegative
+      ? rawValue.replace(/(?!^)-/g, "")
+      : rawValue.replace(/-/g, "");
+    const normalized = unsignedValue.replace(/^0+(?=\d)/, "");
+
+    return normalized === "" ? "0" : normalized;
+  }
+
+  function handleChange(rawValue: string) {
+    const normalizedValue = normalizeInput(rawValue);
+
+    setDisplayValue(normalizedValue);
+
+    if (normalizedValue === "") {
+      return;
+    }
+
+    const numericValue = allowNegative
+      ? Number(normalizedValue)
+      : Math.max(0, Number(normalizedValue));
+
+    onChange(
+      !Number.isFinite(numericValue)
+        ? "0"
+        : String(numericValue),
+    );
+  }
+
+  function handleFocus(event: FocusEvent<HTMLInputElement>) {
+    const input = event.currentTarget;
+
+    setIsFocused(true);
+
+    if (value === 0) {
+      setDisplayValue("");
+      return;
+    }
+
+    requestAnimationFrame(() => input.select());
+  }
+
+  function handleBlur() {
+    setIsFocused(false);
+
+    if (displayValue === "") {
+      setDisplayValue(formatOnBlur ? "0.00" : "0");
+      onChange("0");
+      return;
+    }
+
+    const numericValue = Number(displayValue);
+    const safeValue = Number.isFinite(numericValue)
+      ? allowNegative
+        ? numericValue
+        : Math.max(0, numericValue)
+      : 0;
+    const nextValue = formatOnBlur ? safeValue.toFixed(2) : String(safeValue);
+
+    setDisplayValue(nextValue);
+    onChange(String(safeValue));
+  }
+
   return (
     <label className="space-y-2 text-sm font-medium text-concrete-900">
       <span className="flex items-center gap-2">
         {label}
+        {required ? (
+          <span className="text-xs font-semibold text-amber-700">Required</span>
+        ) : null}
         {imported ? (
           <span className="rounded-full bg-durata-green/10 px-2 py-0.5 text-xs font-semibold text-durata-green">
             Imported
           </span>
         ) : null}
+        {sourceTag ? <PricingSourceBadge source={sourceTag} /> : null}
       </span>
       <input
-        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green read-only:bg-concrete-50 read-only:text-concrete-600 disabled:bg-concrete-100 disabled:text-concrete-500"
+        className={`h-11 w-full rounded-md border px-3 text-sm outline-none focus:border-durata-green read-only:bg-concrete-50 read-only:text-concrete-600 disabled:bg-concrete-100 disabled:text-concrete-500 ${
+          missing ? "border-amber-300 bg-amber-50" : "border-concrete-100"
+        }`}
         disabled={disabled}
-        min="0"
+        min={allowNegative ? undefined : "0"}
         readOnly={readOnly}
         step="0.01"
         type="number"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
+        value={displayValue}
+        onBlur={handleBlur}
+        onChange={(event) => handleChange(event.target.value)}
+        onFocus={handleFocus}
       />
+      {missing ? (
+        <p className="text-xs font-semibold text-amber-700">
+          Enter a quantity to complete this assembly.
+        </p>
+      ) : null}
     </label>
+  );
+}
+
+function PricingSourceBadge({ source }: { source: PricingSourceTag }) {
+  const className =
+    source === "manual override"
+      ? "bg-amber-50 text-amber-800"
+      : source === "regional price book"
+        ? "bg-durata-green/10 text-durata-green"
+        : source === "imported supplier sheet"
+          ? "bg-blue-50 text-blue-700"
+          : "bg-concrete-100 text-concrete-600";
+
+  return (
+    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${className}`}>
+      {source}
+    </span>
   );
 }
 
@@ -4028,15 +7853,34 @@ function SummaryCard({
   );
 }
 
-function MiniTotal({ label, value }: { label: string; value: number }) {
+function MiniTotal({
+  label,
+  value,
+  plain = false,
+}: {
+  label: string;
+  value: number;
+  plain?: boolean;
+}) {
   return (
     <div>
       <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
         {label}
       </p>
       <p className="mt-1 text-base font-semibold text-concrete-900">
-        {money(value)}
+        {plain ? value.toLocaleString("en-US") : money(value)}
       </p>
+    </div>
+  );
+}
+
+function StickyTotal({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-md bg-concrete-50 px-3 py-2">
+      <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+        {label}
+      </p>
+      <p className="mt-1 text-lg font-semibold text-concrete-900">{value}</p>
     </div>
   );
 }

@@ -4,6 +4,7 @@ const navItems = [
   { href: "/", label: "Dashboard" },
   { href: "/project-setup", label: "Project setup" },
   { href: "/estimate-builder", label: "Estimate builder" },
+  { href: "/pricing-import", label: "Pricing import" },
 ];
 
 export function Sidebar() {
