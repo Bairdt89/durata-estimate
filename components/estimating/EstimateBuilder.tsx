@@ -237,6 +237,97 @@ type PendingTakeoffImport = {
   }>;
 };
 
+type GuardrailWarning = {
+  id: string;
+  message: string;
+};
+
+type BidType = "Hard Bid" | "Negotiated" | "Design-Build" | "Budget / ROM";
+type BidCompetitiveness =
+  | "Must Win"
+  | "Competitive"
+  | "Standard"
+  | "Selective / High Margin";
+
+const bidMarginGuidance: Record<
+  BidType,
+  { min: number; max: number; midpoint: number }
+> = {
+  "Hard Bid": { min: 11, max: 14, midpoint: 12.5 },
+  Negotiated: { min: 15, max: 18, midpoint: 16.5 },
+  "Design-Build": { min: 18.5, max: 26, midpoint: 22.25 },
+  "Budget / ROM": { min: 27, max: 35, midpoint: 31 },
+};
+
+const bidCompetitivenessAdjustments: Record<
+  BidCompetitiveness,
+  { low: number; target: number; high: number; label: string }
+> = {
+  "Must Win": {
+    low: -2,
+    target: -1.75,
+    high: -1.5,
+    label: "Shift down 1.5%–2%",
+  },
+  Competitive: {
+    low: -1,
+    target: -0.75,
+    high: -0.5,
+    label: "Shift down 0.5%–1%",
+  },
+  Standard: {
+    low: 0,
+    target: 0,
+    high: 0,
+    label: "No adjustment",
+  },
+  "Selective / High Margin": {
+    low: 1,
+    target: 1.5,
+    high: 2,
+    label: "Shift up 1%–2%",
+  },
+};
+
+const riskMarginAdjustments: {
+  label: string;
+  adjustment: number;
+  matches: string[];
+}[] = [
+  {
+    label: "Unsuitable soils",
+    adjustment: 2,
+    matches: ["unsuitable soils"],
+  },
+  { label: "Undercut", adjustment: 1.5, matches: ["undercut"] },
+  {
+    label: "Rock excavation",
+    adjustment: 2.5,
+    matches: ["rock excavation"],
+  },
+  { label: "Dewatering", adjustment: 2, matches: ["dewatering"] },
+  {
+    label: "Winter conditions",
+    adjustment: 1.5,
+    matches: ["winter conditions"],
+  },
+  {
+    label: "Multiple mobilizations",
+    adjustment: 1,
+    matches: ["multiple mobilizations"],
+  },
+  {
+    label: "Tight schedule / phasing",
+    adjustment: 1.5,
+    matches: ["tight schedule", "phasing"],
+  },
+  {
+    label: "Davis-Bacon",
+    adjustment: 1,
+    matches: ["davis-bacon", "davis bacon", "certified payroll"],
+  },
+];
+
 const takeoffColumnOptions: { key: TakeoffColumnKey; label: string }[] = [
   { key: "ignore", label: "Ignore" },
   { key: "itemName", label: "Item name" },
@@ -786,6 +877,100 @@ function normalizeSavedEstimate(value: unknown): SavedEstimate | null {
   return toSavedEstimate(estimate);
 }
 
+function isImportedTakeoffAssembly(assembly: Assembly) {
+  return assembly.name.includes("Imported from takeoff");
+}
+
+function hasProjectPumpCoverage(estimate: Estimate) {
+  if (estimate.pumpPricingMode !== "project") {
+    return false;
+  }
+
+  const mobilizations = estimate.projectPumpTruckInputs.tiedToPourCount
+    ? estimate.projectPourCount
+    : estimate.projectPumpTruckInputs.mobilizations;
+
+  return mobilizations > 0 && estimate.projectPumpTruckInputs.costPerMobilization > 0;
+}
+
+function getAssemblyGuardrails(
+  assembly: Assembly,
+  projectPumpCovered: boolean,
+): GuardrailWarning[] {
+  const warnings: GuardrailWarning[] = [];
+  const noAccessories = assembly.calculatedTotals.accessoriesCost <= 0;
+  const noPump = assembly.calculatedTotals.pumpTruckCost <= 0 && !projectPumpCovered;
+  const noLabor = assembly.calculatedTotals.laborCost <= 0;
+
+  if (noAccessories && noPump && noLabor) {
+    warnings.push({
+      id: "incomplete-scope",
+      message: "Assembly may be incomplete",
+    });
+  }
+
+  if (assembly.quantityInputs.concreteCy > 50 && noPump) {
+    warnings.push({
+      id: "pump-likely-required",
+      message: "Pump likely required",
+    });
+  }
+
+  if (
+    assembly.templateId === "slab-on-grade" &&
+    (assembly.accessoryInputs.vaporBarrierSf <= 0 ||
+      assembly.accessoryInputs.curingCompoundSf <= 0)
+  ) {
+    warnings.push({
+      id: "slab-accessories",
+      message: "Slab may be missing vapor barrier or curing",
+    });
+  }
+
+  return warnings;
+}
+
+function profitPercentForGrossMargin(
+  grossMarginPercent: number,
+  overheadPercent: number,
+) {
+  const targetMargin = grossMarginPercent / 100;
+  const overheadMultiplier = 1 + overheadPercent / 100;
+
+  if (targetMargin >= 1 || overheadMultiplier <= 0) {
+    return 0;
+  }
+
+  const profitMultiplier = 1 / ((1 - targetMargin) * overheadMultiplier);
+  return Math.max(0, Math.round((profitMultiplier - 1) * 10000) / 100);
+}
+
+function bidAmountForGrossMargin(cost: number, grossMarginPercent: number) {
+  const margin = grossMarginPercent / 100;
+
+  if (cost <= 0 || margin >= 1) {
+    return 0;
+  }
+
+  return cost / (1 - margin);
+}
+
+function percentOfTotal(value: number, total: number) {
+  return total > 0 ? (value / total) * 100 : 0;
+}
+
+function getRiskMarginAdjustments(flags: RiskFlag[]) {
+  const checkedLabels = flags
+    .filter((flag) => flag.checked)
+    .map((flag) => flag.label.toLowerCase());
+
+  return riskMarginAdjustments.filter((adjustment) =>
+    checkedLabels.some((label) =>
+      adjustment.matches.some((match) => label.includes(match)),
+    ),
+  );
+}
+
 function normalizePendingTakeoffImport(value: unknown): PendingTakeoffImport | null {
   if (!value || typeof value !== "object") {
     return null;
@@ -843,6 +1028,18 @@ export function EstimateBuilder() {
   const [pendingTakeoffImport, setPendingTakeoffImport] =
     useState<PendingTakeoffImport | null>(null);
   const [takeoffImportMessage, setTakeoffImportMessage] = useState("");
+  const [unlockAllImportedQuantities, setUnlockAllImportedQuantities] =
+    useState(false);
+  const [unlockedImportedAssemblies, setUnlockedImportedAssemblies] = useState<
+    Record<string, boolean>
+  >({});
+  const [lowPriceThresholds, setLowPriceThresholds] = useState({
+    perSf: 8,
+    perCy: 450,
+  });
+  const [bidType, setBidType] = useState<BidType>("Hard Bid");
+  const [bidCompetitiveness, setBidCompetitiveness] =
+    useState<BidCompetitiveness>("Standard");
   const [estimate, setEstimate] = useState<Estimate>(() => createEstimate());
 
   const currentSnapshot = useMemo(
@@ -944,6 +1141,161 @@ export function EstimateBuilder() {
       })),
     [estimate.assemblies],
   );
+
+  const totalConcreteCy = assembliesWithTotals.reduce(
+    (total, assembly) => total + assembly.quantityInputs.concreteCy,
+    0,
+  );
+  const pricePerCy =
+    totalConcreteCy > 0 ? estimateTotals.sellPrice / totalConcreteCy : null;
+  const projectPumpCovered = hasProjectPumpCoverage(estimate);
+  const assemblyGuardrails = useMemo(
+    () =>
+      assembliesWithTotals.reduce<Record<string, GuardrailWarning[]>>(
+        (warnings, assembly) => ({
+          ...warnings,
+          [assembly.id]: getAssemblyGuardrails(assembly, projectPumpCovered),
+        }),
+        {},
+      ),
+    [assembliesWithTotals, projectPumpCovered],
+  );
+  const estimateGuardrails = useMemo(() => {
+    const warnings: GuardrailWarning[] = [];
+
+    if (
+      estimateTotals.pricePerSf !== null &&
+      lowPriceThresholds.perSf > 0 &&
+      estimateTotals.pricePerSf < lowPriceThresholds.perSf
+    ) {
+      warnings.push({
+        id: "low-price-sf",
+        message: "Price appears low – verify labor, accessories, and scope",
+      });
+    }
+    if (
+      pricePerCy !== null &&
+      lowPriceThresholds.perCy > 0 &&
+      pricePerCy < lowPriceThresholds.perCy
+    ) {
+      warnings.push({
+        id: "low-price-cy",
+        message: "Price appears low – verify labor, accessories, and scope",
+      });
+    }
+
+    assembliesWithTotals.forEach((assembly) => {
+      assemblyGuardrails[assembly.id]?.forEach((warning) => {
+        warnings.push({
+          id: `${assembly.id}-${warning.id}`,
+          message: `${assembly.name}: ${warning.message}`,
+        });
+      });
+    });
+
+    return warnings;
+  }, [
+    assembliesWithTotals,
+    assemblyGuardrails,
+    estimateTotals.pricePerSf,
+    lowPriceThresholds.perCy,
+    lowPriceThresholds.perSf,
+    pricePerCy,
+  ]);
+  const selectedBidGuidance = bidMarginGuidance[bidType];
+  const activeRiskMarginAdjustments = getRiskMarginAdjustments(estimate.riskFlags);
+  const totalRiskMarginAdjustment = activeRiskMarginAdjustments.reduce(
+    (total, adjustment) => total + adjustment.adjustment,
+    0,
+  );
+  const riskAdjustedBidGuidance = {
+    min: selectedBidGuidance.min + totalRiskMarginAdjustment,
+    max: selectedBidGuidance.max + totalRiskMarginAdjustment,
+    midpoint: selectedBidGuidance.midpoint + totalRiskMarginAdjustment,
+  };
+  const recommendedBidRange = {
+    low: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      riskAdjustedBidGuidance.min,
+    ),
+    target: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      riskAdjustedBidGuidance.midpoint,
+    ),
+    high: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      riskAdjustedBidGuidance.max,
+    ),
+  };
+  const competitivenessAdjustment =
+    bidCompetitivenessAdjustments[bidCompetitiveness];
+  const competitivenessAdjustedBidGuidance = {
+    low: Math.max(0, riskAdjustedBidGuidance.min + competitivenessAdjustment.low),
+    target: Math.max(
+      0,
+      riskAdjustedBidGuidance.midpoint + competitivenessAdjustment.target,
+    ),
+    high: Math.max(0, riskAdjustedBidGuidance.max + competitivenessAdjustment.high),
+  };
+  const competitivenessAdjustedBidRange = {
+    low: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      competitivenessAdjustedBidGuidance.low,
+    ),
+    target: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      competitivenessAdjustedBidGuidance.target,
+    ),
+    high: bidAmountForGrossMargin(
+      estimateTotals.totalCost,
+      competitivenessAdjustedBidGuidance.high,
+    ),
+  };
+  const bidMarginMessage =
+    estimateTotals.grossMarginPercent < riskAdjustedBidGuidance.min
+      ? "Margin below recommended range for this bid type"
+      : estimateTotals.grossMarginPercent > riskAdjustedBidGuidance.max
+        ? "Margin above typical range (verify competitiveness)"
+        : "";
+  const bidCostDrivers = [
+    {
+      label: "High labor cost",
+      percent: percentOfTotal(estimateTotals.labor, estimateTotals.totalCost),
+      flagged: percentOfTotal(estimateTotals.labor, estimateTotals.totalCost) > 35,
+    },
+    {
+      label: "High accessory cost",
+      percent: percentOfTotal(estimateTotals.accessories, estimateTotals.totalCost),
+      flagged:
+        percentOfTotal(estimateTotals.accessories, estimateTotals.totalCost) > 10,
+    },
+    {
+      label: "High equipment cost",
+      percent: percentOfTotal(estimateTotals.equipment, estimateTotals.totalCost),
+      flagged:
+        percentOfTotal(estimateTotals.equipment, estimateTotals.totalCost) > 10,
+    },
+    {
+      label: "High subcontractor cost",
+      percent: percentOfTotal(estimateTotals.subcontractor, estimateTotals.totalCost),
+      flagged:
+        percentOfTotal(estimateTotals.subcontractor, estimateTotals.totalCost) > 45,
+    },
+    {
+      label: "Excessive contingency / markup",
+      percent: estimate.profitPercent,
+      flagged:
+        estimate.profitPercent >
+        profitPercentForGrossMargin(
+          riskAdjustedBidGuidance.max,
+          estimate.overheadPercent,
+        ),
+    },
+  ];
+  const topBidCostDrivers = bidCostDrivers
+    .filter((driver) => driver.flagged)
+    .sort((left, right) => right.percent - left.percent)
+    .slice(0, 2);
 
   function updateEstimateField(
     field: keyof Pick<
@@ -1111,6 +1463,11 @@ export function EstimateBuilder() {
 
   function removeAssembly(assemblyId: string) {
     setHasUnsavedChanges(true);
+    setUnlockedImportedAssemblies((current) => {
+      const next = { ...current };
+      delete next[assemblyId];
+      return next;
+    });
     setEstimate((current) => ({
       ...current,
       assemblies: current.assemblies.filter(
@@ -1134,6 +1491,18 @@ export function EstimateBuilder() {
         [field]: nextValue,
       },
     }));
+  }
+
+  function isImportedQuantityLocked(assembly: Assembly, field: QuantityField) {
+    if (!isImportedTakeoffAssembly(assembly)) {
+      return false;
+    }
+
+    if (unlockAllImportedQuantities || unlockedImportedAssemblies[assembly.id]) {
+      return false;
+    }
+
+    return assembly.quantityInputs[field] > 0;
   }
 
   function assemblyFromTakeoffRow(row: PendingTakeoffImport["rows"][number]) {
@@ -1282,7 +1651,7 @@ export function EstimateBuilder() {
       globalThis.localStorage?.removeItem(PENDING_TAKEOFF_STORAGE_KEY);
       setPendingTakeoffImport(null);
       setTakeoffImportMessage(
-        `Added ${importedAssemblies.length} takeoff assemblies to this estimate.`,
+        "Takeoff data imported into this estimate",
       );
     } catch {
       setTakeoffImportMessage(
@@ -1299,7 +1668,7 @@ export function EstimateBuilder() {
     }
 
     setPendingTakeoffImport(null);
-    setTakeoffImportMessage("Imported takeoff data dismissed.");
+    setTakeoffImportMessage("Takeoff import dismissed.");
   }
 
   function persistEstimate(nextEstimate: Estimate, message: string) {
@@ -1437,6 +1806,24 @@ export function EstimateBuilder() {
     persistEstimate(nextEstimate, `Status updated to ${status}.`);
   }
 
+  function applyMidpointMargin() {
+    const nextProfitPercent = profitPercentForGrossMargin(
+      selectedBidGuidance.midpoint,
+      estimate.overheadPercent,
+    );
+
+    updateEstimateField("profitPercent", String(nextProfitPercent));
+  }
+
+  function applyRiskAdjustedMargin() {
+    const nextProfitPercent = profitPercentForGrossMargin(
+      riskAdjustedBidGuidance.midpoint,
+      estimate.overheadPercent,
+    );
+
+    updateEstimateField("profitPercent", String(nextProfitPercent));
+  }
+
   if (showProposal) {
     return (
       <ProposalPreview
@@ -1479,10 +1866,10 @@ export function EstimateBuilder() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <p className="text-sm font-semibold text-concrete-900">
-                Imported takeoff data is ready. Add to this estimate?
+                Takeoff data is ready to import.
               </p>
               <p className="mt-1 text-sm text-concrete-600">
-                {pendingTakeoffImport.rows.length} normalized rows are waiting.
+                {pendingTakeoffImport.rows.length} grouped takeoff assemblies are waiting.
               </p>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -1491,7 +1878,7 @@ export function EstimateBuilder() {
                 type="button"
                 onClick={addPendingTakeoffToEstimate}
               >
-                Add to Estimate
+                Import
               </button>
               <button
                 className="rounded-md border border-concrete-100 bg-white px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
@@ -1681,6 +2068,26 @@ export function EstimateBuilder() {
           value={estimate.projectPourCount}
           onChange={(value) => updateEstimateField("projectPourCount", value)}
         />
+        <NumberInput
+          label="Low $/SF warning"
+          value={lowPriceThresholds.perSf}
+          onChange={(value) =>
+            setLowPriceThresholds((current) => ({
+              ...current,
+              perSf: numberValue(value),
+            }))
+          }
+        />
+        <NumberInput
+          label="Low $/CY warning"
+          value={lowPriceThresholds.perCy}
+          onChange={(value) =>
+            setLowPriceThresholds((current) => ({
+              ...current,
+              perCy: numberValue(value),
+            }))
+          }
+        />
       </section>
 
       <section className="grid gap-4 rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:grid-cols-4">
@@ -1818,6 +2225,233 @@ export function EstimateBuilder() {
         />
       </section>
 
+      <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-concrete-900">
+              Bid Strategy Margin Guidance
+            </h2>
+            <p className="mt-1 text-sm text-concrete-500">
+              Guidance only. Final margin depends on competition, scope clarity,
+              schedule risk, and market conditions.
+            </p>
+          </div>
+          <button
+            className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+            type="button"
+            onClick={applyMidpointMargin}
+          >
+            Apply Midpoint Margin
+          </button>
+          <button
+            className="rounded-md border border-durata-green px-4 py-2 text-sm font-semibold text-durata-green hover:bg-green-50"
+            type="button"
+            onClick={applyRiskAdjustedMargin}
+          >
+            Apply Risk-Adjusted Margin
+          </button>
+          <button
+            className="rounded-md border border-concrete-100 px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+            type="button"
+            onClick={applyRiskAdjustedMargin}
+          >
+            Set Estimate to Target Bid
+          </button>
+        </div>
+        <div className="mt-4 grid gap-3 md:grid-cols-4">
+          <label className="space-y-2 text-sm font-medium text-concrete-900">
+            <span>Bid Type</span>
+            <select
+              className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+              value={bidType}
+              onChange={(event) => setBidType(event.target.value as BidType)}
+            >
+              {Object.keys(bidMarginGuidance).map((type) => (
+                <option key={type} value={type}>
+                  {type}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="space-y-2 text-sm font-medium text-concrete-900">
+            <span>Bid Competitiveness</span>
+            <select
+              className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+              value={bidCompetitiveness}
+              onChange={(event) =>
+                setBidCompetitiveness(event.target.value as BidCompetitiveness)
+              }
+            >
+              {Object.keys(bidCompetitivenessAdjustments).map((option) => (
+                <option key={option} value={option}>
+                  {option}
+                </option>
+              ))}
+            </select>
+          </label>
+          <SummaryCard
+            label="Current gross margin"
+            value={`${estimateTotals.grossMarginPercent.toFixed(2)}%`}
+          />
+          <SummaryCard
+            label="Base recommended range"
+            value={`${selectedBidGuidance.min}% to ${selectedBidGuidance.max}%`}
+          />
+          <SummaryCard
+            label="Adjusted recommended range"
+            value={`${riskAdjustedBidGuidance.min}% to ${riskAdjustedBidGuidance.max}%`}
+          />
+          <SummaryCard
+            label="Risk-adjusted midpoint"
+            value={`${riskAdjustedBidGuidance.midpoint}%`}
+          />
+          <SummaryCard
+            label="Base midpoint"
+            value={`${selectedBidGuidance.midpoint}%`}
+          />
+        </div>
+        {activeRiskMarginAdjustments.length > 0 ? (
+          <div className="mt-4 rounded-md border border-durata-green/20 bg-green-50 p-3 text-sm text-concrete-700">
+            <p className="font-semibold text-concrete-900">
+              Adjusted for risk factors
+            </p>
+            <p className="mt-1">
+              Total advisory adjustment: +{totalRiskMarginAdjustment.toFixed(1)}%
+            </p>
+            <ul className="mt-2 flex flex-wrap gap-2">
+              {activeRiskMarginAdjustments.map((adjustment) => (
+                <li
+                  key={adjustment.label}
+                  className="rounded-full bg-white px-3 py-1 text-xs font-semibold text-concrete-700"
+                >
+                  {adjustment.label} +{adjustment.adjustment}%
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        <div className="mt-4 rounded-md border border-concrete-100 bg-concrete-50 p-3">
+          <p className="text-sm font-semibold text-concrete-900">
+            Recommended Bid Range
+          </p>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Low
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(recommendedBidRange.low)}
+              </p>
+              <p className="mt-1 text-xs text-concrete-500">
+                Low = aggressive / higher risk of loss
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Target
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(recommendedBidRange.target)}
+              </p>
+              <p className="mt-1 text-xs text-concrete-500">
+                Target = balanced / expected outcome
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                High
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(recommendedBidRange.high)}
+              </p>
+              <p className="mt-1 text-xs text-concrete-500">
+                High = safer / may reduce win probability
+              </p>
+            </div>
+          </div>
+        </div>
+        <div className="mt-4 rounded-md border border-durata-green/20 bg-green-50 p-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-concrete-900">
+                Adjusted Bid Range (with competitiveness)
+              </p>
+              <p className="mt-1 text-xs font-medium text-concrete-600">
+                {bidCompetitiveness}: {competitivenessAdjustment.label}
+              </p>
+            </div>
+            <p className="max-w-xl text-xs text-concrete-600">
+              Competitiveness adjustment reflects bidding strategy, not cost
+              changes.
+            </p>
+          </div>
+          <div className="mt-3 grid gap-3 md:grid-cols-3">
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Low
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(competitivenessAdjustedBidRange.low)}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                Target
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(competitivenessAdjustedBidRange.target)}
+              </p>
+            </div>
+            <div className="rounded-md bg-white p-3">
+              <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+                High
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {money(competitivenessAdjustedBidRange.high)}
+              </p>
+            </div>
+          </div>
+        </div>
+        {bidMarginMessage ? (
+          <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+            <p className="font-semibold">{bidMarginMessage}</p>
+            {estimateTotals.grossMarginPercent > riskAdjustedBidGuidance.max ? (
+              <div className="mt-2 space-y-2">
+                <p className="font-semibold">
+                  Margin appears high due to:{" "}
+                  {topBidCostDrivers.length > 0
+                    ? topBidCostDrivers.map((driver) => driver.label).join(", ")
+                    : "pricing above the selected bid type range"}
+                </p>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                  {bidCostDrivers.map((driver) => (
+                    <div
+                      key={driver.label}
+                      className={`rounded-md border p-2 ${
+                        driver.flagged
+                          ? "border-amber-300 bg-white"
+                          : "border-amber-100 bg-amber-50"
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">{driver.label}</p>
+                      <p className="mt-1 font-semibold">
+                        {driver.percent.toFixed(1)}%
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+            {estimateTotals.grossMarginPercent < riskAdjustedBidGuidance.min ? (
+              <p className="mt-2 font-medium">
+                Suggested checks: confirm missing scope, verify labor rates, and
+                make sure accessories and pump costs are carried.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </section>
+
       <section className="grid gap-4 lg:grid-cols-3">
         <div className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:col-span-2">
           <h2 className="text-xl font-semibold text-concrete-900">
@@ -1837,6 +2471,18 @@ export function EstimateBuilder() {
             <MiniTotal label="Profit" value={estimateTotals.profit} />
             <MiniTotal label="Gross profit" value={estimateTotals.grossProfit} />
           </div>
+          {estimateGuardrails.length > 0 ? (
+            <div className="mt-4 rounded-md border border-amber-200 bg-amber-50 p-3">
+              <p className="text-sm font-semibold text-amber-900">
+                Estimate guardrails
+              </p>
+              <ul className="mt-2 space-y-1 text-sm font-medium text-amber-800">
+                {estimateGuardrails.map((warning) => (
+                  <li key={warning.id}>{warning.message}</li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </div>
 
         <RiskChecklist
@@ -1851,6 +2497,17 @@ export function EstimateBuilder() {
             Assemblies
           </h2>
           <div className="flex flex-wrap items-end gap-3">
+            <label className="flex h-11 items-center gap-2 rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900">
+              <input
+                checked={unlockAllImportedQuantities}
+                className="h-4 w-4 accent-durata-green"
+                type="checkbox"
+                onChange={(event) =>
+                  setUnlockAllImportedQuantities(event.target.checked)
+                }
+              />
+              Unlock all imported quantities
+            </label>
             <label className="space-y-2 text-sm font-medium text-concrete-900">
               <span>Assembly template</span>
               <select
@@ -1878,13 +2535,44 @@ export function EstimateBuilder() {
         {assembliesWithTotals.map((assembly, index) => (
           <article
             key={assembly.id}
-            className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm"
+            className={`rounded-lg border p-5 shadow-sm ${
+              assemblyGuardrails[assembly.id]?.length
+                ? "border-amber-200 bg-amber-50"
+                : "border-concrete-100 bg-white"
+            }`}
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <p className="text-sm font-semibold uppercase tracking-wide text-concrete-500">
                   Assembly {index + 1}
+                  {isImportedTakeoffAssembly(assembly) ? (
+                    <span className="ml-2 rounded-full bg-durata-green/10 px-2 py-1 text-xs font-semibold normal-case tracking-normal text-durata-green">
+                      Imported
+                    </span>
+                  ) : null}
                 </p>
+                {isImportedTakeoffAssembly(assembly) ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-3">
+                    <p className="text-sm font-semibold text-concrete-600">
+                      Quantities imported from takeoff
+                    </p>
+                    <label className="flex items-center gap-2 text-sm font-semibold text-concrete-700">
+                      <input
+                        checked={Boolean(unlockedImportedAssemblies[assembly.id])}
+                        className="h-4 w-4 accent-durata-green"
+                        disabled={unlockAllImportedQuantities}
+                        type="checkbox"
+                        onChange={(event) =>
+                          setUnlockedImportedAssemblies((current) => ({
+                            ...current,
+                            [assembly.id]: event.target.checked,
+                          }))
+                        }
+                      />
+                      Unlock quantities
+                    </label>
+                  </div>
+                ) : null}
                 <div className="mt-3 grid gap-3 lg:grid-cols-2">
                   <label className="space-y-2 text-sm font-medium text-concrete-900">
                     <span>Assembly type</span>
@@ -1933,6 +2621,18 @@ export function EstimateBuilder() {
                     </p>
                   </label>
                 </div>
+                {assemblyGuardrails[assembly.id]?.length ? (
+                  <div className="mt-3 rounded-md border border-amber-200 bg-white/70 p-3">
+                    <p className="text-sm font-semibold text-amber-900">
+                      Assembly guardrails
+                    </p>
+                    <ul className="mt-1 space-y-1 text-sm font-medium text-amber-800">
+                      {assemblyGuardrails[assembly.id].map((warning) => (
+                        <li key={warning.id}>{warning.message}</li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null}
               </div>
 
               <div className="text-right">
@@ -1958,6 +2658,8 @@ export function EstimateBuilder() {
                   <NumberInput
                     key={field}
                     label={quantityFieldLabels[field]}
+                    imported={isImportedQuantityLocked(assembly, field)}
+                    readOnly={isImportedQuantityLocked(assembly, field)}
                     value={assembly.quantityInputs[field]}
                     onChange={(value) =>
                       updateQuantityInput(assembly.id, field, value)
@@ -2788,19 +3490,31 @@ function NumberInput({
   value,
   onChange,
   disabled = false,
+  readOnly = false,
+  imported = false,
 }: {
   label: string;
   value: number;
   onChange: (value: string) => void;
   disabled?: boolean;
+  readOnly?: boolean;
+  imported?: boolean;
 }) {
   return (
     <label className="space-y-2 text-sm font-medium text-concrete-900">
-      <span>{label}</span>
+      <span className="flex items-center gap-2">
+        {label}
+        {imported ? (
+          <span className="rounded-full bg-durata-green/10 px-2 py-0.5 text-xs font-semibold text-durata-green">
+            Imported
+          </span>
+        ) : null}
+      </span>
       <input
-        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green disabled:bg-concrete-100 disabled:text-concrete-500"
+        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green read-only:bg-concrete-50 read-only:text-concrete-600 disabled:bg-concrete-100 disabled:text-concrete-500"
         disabled={disabled}
         min="0"
+        readOnly={readOnly}
         step="0.01"
         type="number"
         value={value}

@@ -988,7 +988,10 @@ export function TakeoffImportPage() {
           rows: rowsForEstimate,
         }),
       );
-      window.location.assign("/estimate-builder");
+      setCopyMessage("Takeoff data transferred successfully");
+      window.setTimeout(() => {
+        window.location.assign("/estimate-builder");
+      }, 500);
     } catch {
       setCopyMessage(
         "Could not prepare takeoff data for the estimate builder.",
