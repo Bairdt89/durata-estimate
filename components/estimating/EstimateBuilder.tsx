@@ -1,0 +1,2793 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import {
+  calculateAssemblyTotals,
+  calculateEstimateTotals,
+} from "@/lib/calculations/estimate";
+import { ProposalPreview } from "@/components/proposal/ProposalPreview";
+import { assemblyTemplates } from "@/lib/data/assemblyTemplates";
+import { defaultRateLabels, defaultRateTable } from "@/lib/data/defaultRates";
+import {
+  ESTIMATE_STORAGE_KEY,
+  parseSavedEstimates,
+  serializeSavedEstimates,
+  toSavedEstimate,
+} from "@/lib/storage/estimates";
+import type {
+  AccessoryInputs,
+  AccessoryUnitCosts,
+  Assembly,
+  AssemblyTemplate,
+  AssemblyUnitCosts,
+  CostCategory,
+  DefaultRateTable,
+  Estimate,
+  EstimateStatus,
+  PumpPricingMode,
+  PricingMode,
+  PumpTruckInputs,
+  QuantityField,
+  RiskFlag,
+  SavedEstimate,
+  SlabSubgradeInputs,
+  TaxToggles,
+} from "@/types/estimate";
+
+const pricingModes: { value: PricingMode; label: string; help: string }[] = [
+  {
+    value: "selfPerform",
+    label: "Self-perform",
+    help: "Labor, equipment, material, accessories, and pump costs are carried separately.",
+  },
+  {
+    value: "subcontractedLaborOnly",
+    label: "Sub labor/form/equip only",
+    help: "Concrete, rebar, accessories, and pump trucks stay separate. Subcontractor is labor/formwork/equipment only.",
+  },
+  {
+    value: "subcontractedTurnkey",
+    label: "Subcontracted turnkey",
+    help: "Turnkey subcontract amount carries the assembly cost.",
+  },
+];
+
+const estimateStatuses: EstimateStatus[] = [
+  "Draft",
+  "Submitted",
+  "Awarded",
+  "Lost",
+];
+
+const blankQuantities = {
+  concreteCy: 0,
+  rebarTons: 0,
+  squareFeet: 0,
+  linearFeet: 0,
+};
+
+const blankAccessories: AccessoryInputs = {
+  vaporBarrierSf: 0,
+  rigidInsulationSf: 0,
+  weldedWireFabricSf: 0,
+  dowelsCount: 0,
+  anchorBoltsCount: 0,
+  embedsAllowance: 0,
+  waterstopLf: 0,
+  keywayLf: 0,
+  sawcutLf: 0,
+  curingCompoundSf: 0,
+};
+
+const blankSlabSubgradeInputs: SlabSubgradeInputs = {
+  stoneBaseEnabled: false,
+  stoneBaseQuantity: 0,
+  stoneBaseUnit: "tons",
+  stoneBaseUnitCost: 32,
+  gradingPrepEnabled: false,
+  gradingPrepAllowance: 0,
+  compactionProofRollEnabled: false,
+  compactionProofRollAllowance: 0,
+};
+
+const defaultTaxToggles: TaxToggles = {
+  concreteMaterialTaxable: true,
+  rebarMaterialTaxable: true,
+  accessoriesTaxable: true,
+  equipmentTaxable: false,
+  subcontractorTaxable: false,
+};
+
+const globalRiskLabels = [
+  "Unsuitable soils",
+  "Undercut",
+  "Rock excavation",
+  "Dewatering",
+  "Vapor barrier",
+  "Rigid insulation",
+  "Sawcutting",
+  "Curing",
+  "Waterstop",
+  "Keyway",
+  "Testing/inspection excluded",
+  "Davis-Bacon/certified payroll",
+  "Winter conditions",
+  "Multiple mobilizations",
+  "Pump trucks excluded/included",
+  "Anchor bolts/embeds included/excluded",
+].map((label) => ({
+  id: label.toLowerCase().replaceAll("/", "-").replaceAll(" ", "-"),
+  label,
+  checked: false,
+  note: "",
+}));
+
+const quantityFieldLabels: Record<QuantityField, string> = {
+  concreteCy: "Concrete CY",
+  rebarTons: "Rebar tons",
+  squareFeet: "SF",
+  linearFeet: "LF",
+};
+
+const accessoryFieldLabels: Record<keyof AccessoryInputs, string> = {
+  vaporBarrierSf: "Vapor barrier SF",
+  rigidInsulationSf: "Rigid insulation SF",
+  weldedWireFabricSf: "WWF SF",
+  dowelsCount: "Dowels count",
+  anchorBoltsCount: "Anchor bolts count",
+  embedsAllowance: "Embeds allowance",
+  waterstopLf: "Waterstop LF",
+  keywayLf: "Keyway LF",
+  sawcutLf: "Sawcut LF",
+  curingCompoundSf: "Curing compound SF",
+};
+
+const accessoryCostLabels: Record<keyof AccessoryUnitCosts, string> = {
+  vaporBarrierPerSf: "$/SF vapor barrier",
+  rigidInsulationPerSf: "$/SF insulation",
+  weldedWireFabricPerSf: "$/SF WWF",
+  dowelEach: "$/dowel",
+  anchorBoltEach: "$/anchor bolt",
+  waterstopPerLf: "$/LF waterstop",
+  keywayPerLf: "$/LF keyway",
+  sawcutPerLf: "$/LF sawcut",
+  curingCompoundPerSf: "$/SF curing",
+};
+
+const accessoryInputCostPairs: {
+  input: keyof AccessoryInputs;
+  cost?: keyof AccessoryUnitCosts;
+}[] = [
+  { input: "vaporBarrierSf", cost: "vaporBarrierPerSf" },
+  { input: "rigidInsulationSf", cost: "rigidInsulationPerSf" },
+  { input: "weldedWireFabricSf", cost: "weldedWireFabricPerSf" },
+  { input: "dowelsCount", cost: "dowelEach" },
+  { input: "anchorBoltsCount", cost: "anchorBoltEach" },
+  { input: "embedsAllowance" },
+  { input: "waterstopLf", cost: "waterstopPerLf" },
+  { input: "keywayLf", cost: "keywayPerLf" },
+  { input: "sawcutLf", cost: "sawcutPerLf" },
+  { input: "curingCompoundSf", cost: "curingCompoundPerSf" },
+];
+
+const costCategoryLabels: Record<CostCategory, string> = {
+  concreteMaterial: "Concrete material",
+  rebarMaterial: "Rebar material",
+  accessories: "Accessories",
+  subgradeBase: "Subgrade/base",
+  labor: "Labor",
+  equipment: "Equipment",
+  pumpTrucks: "Pump trucks",
+  subcontractor: "Subcontractor",
+};
+
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+});
+
+type TakeoffColumnKey =
+  | "ignore"
+  | "itemName"
+  | "assemblyType"
+  | "quantity"
+  | "unit"
+  | "areaSf"
+  | "lengthLf"
+  | "volumeCy"
+  | "countEa"
+  | "notes";
+
+type TakeoffColumnMap = Record<TakeoffColumnKey, string>;
+
+type TakeoffPreviewRow = {
+  id: string;
+  values: Record<string, string>;
+};
+
+type NormalizedTakeoffRow = {
+  id: string;
+  itemName: string;
+  assemblyType: string;
+  templateId: string | null;
+  quantity: number;
+  unit: string;
+  areaSf: number;
+  lengthLf: number;
+  volumeCy: number;
+  countEa: number;
+  notes: string;
+  warnings: string[];
+};
+
+type PendingTakeoffImport = {
+  createdAt?: string;
+  rows: Array<{
+    id?: string;
+    itemName?: string;
+    assemblyType?: string;
+    quantity?: number;
+    unit?: string;
+    areaSf?: number;
+    lengthLf?: number;
+    volumeCy?: number;
+    countEa?: number;
+    notes?: string;
+    warnings?: string[];
+  }>;
+};
+
+const takeoffColumnOptions: { key: TakeoffColumnKey; label: string }[] = [
+  { key: "ignore", label: "Ignore" },
+  { key: "itemName", label: "Item name" },
+  { key: "assemblyType", label: "Assembly type" },
+  { key: "quantity", label: "Quantity" },
+  { key: "unit", label: "Unit" },
+  { key: "areaSf", label: "Area SF" },
+  { key: "lengthLf", label: "Length LF" },
+  { key: "volumeCy", label: "Volume CY" },
+  { key: "countEa", label: "Count EA" },
+  { key: "notes", label: "Notes" },
+];
+
+const emptyTakeoffColumnMap: TakeoffColumnMap = {
+  ignore: "",
+  itemName: "",
+  assemblyType: "",
+  quantity: "",
+  unit: "",
+  areaSf: "",
+  lengthLf: "",
+  volumeCy: "",
+  countEa: "",
+  notes: "",
+};
+
+const assemblyTypeAliases: Record<string, string> = {
+  footing: "continuous-footings",
+  footings: "continuous-footings",
+  "spread footing": "spread-footings",
+  "spread footings": "spread-footings",
+  "continuous footing": "continuous-footings",
+  "continuous footings": "continuous-footings",
+  "strip footing": "continuous-footings",
+  "strip footings": "continuous-footings",
+  slab: "slab-on-grade",
+  "slab on grade": "slab-on-grade",
+  "slab-on-grade": "slab-on-grade",
+  sog: "slab-on-grade",
+  "elevated slab": "elevated-slab",
+  "elevated slabs": "elevated-slab",
+  wall: "cip-walls",
+  walls: "cip-walls",
+  "cip wall": "cip-walls",
+  "cip walls": "cip-walls",
+  column: "columns",
+  columns: "columns",
+  stair: "stairs",
+  stairs: "stairs",
+  sidewalk: "sidewalks",
+  sidewalks: "sidewalks",
+  "site concrete": "sidewalks",
+  "equipment pad": "equipment-pads",
+  "equipment pads": "equipment-pads",
+  "housekeeping pad": "housekeeping-pads",
+  "housekeeping pads": "housekeeping-pads",
+};
+
+const PENDING_TAKEOFF_STORAGE_KEY = "durata_pending_takeoff_import";
+
+function accessoryCostsFromRates(rates: DefaultRateTable): AccessoryUnitCosts {
+  return {
+    vaporBarrierPerSf: rates.vaporBarrierPerSf,
+    rigidInsulationPerSf: rates.rigidInsulationPerSf,
+    weldedWireFabricPerSf: rates.weldedWireFabricPerSf,
+    dowelEach: rates.dowelEach,
+    anchorBoltEach: rates.anchorBoltEach,
+    waterstopPerLf: rates.waterstopPerLf,
+    keywayPerLf: rates.keywayPerLf,
+    sawcutPerLf: rates.sawcutPerLf,
+    curingCompoundPerSf: rates.curingCompoundPerSf,
+  };
+}
+
+function unitCostsFromTemplate(
+  template: AssemblyTemplate,
+  rates: DefaultRateTable,
+): AssemblyUnitCosts {
+  return {
+    concretePerCy: template.defaultUnitCosts.concretePerCy ?? rates.concretePerCy,
+    rebarPerTon: template.defaultUnitCosts.rebarPerTon ?? rates.rebarPerTon,
+    laborRatePerHour:
+      template.defaultUnitCosts.laborRatePerHour ?? rates.laborRatePerHour,
+    laborHoursPerCy: template.defaultUnitCosts.laborHoursPerCy ?? 1,
+    equipment: template.defaultUnitCosts.equipment ?? rates.equipmentAllowance,
+    subcontractor: template.defaultUnitCosts.subcontractor ?? 0,
+    accessories: {
+      ...accessoryCostsFromRates(rates),
+      ...template.defaultUnitCosts.accessories,
+    },
+  };
+}
+
+function createClientId(prefix: string) {
+  if (typeof document === "undefined") {
+    return `${prefix}-draft`;
+  }
+
+  return globalThis.crypto?.randomUUID?.() ?? `${prefix}-${Date.now()}`;
+}
+
+function clientIsoDate() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function clientTimestamp() {
+  return new Date().toISOString();
+}
+
+function newAssembly(
+  template: AssemblyTemplate,
+  rates: DefaultRateTable,
+  assemblyId = createClientId("assembly"),
+): Assembly {
+  const assembly: Assembly = {
+    id: assemblyId,
+    templateId: template.id,
+    name: template.name,
+    pricingMode: template.defaultPricingMode,
+    typicalQuantityFields: template.typicalQuantityFields,
+    typicalAccessoryFields: template.typicalAccessoryFields,
+    defaultCostCategories: template.defaultCostCategories,
+    commonRiskFlags: template.riskFlags,
+    quantityInputs: { ...blankQuantities },
+    accessoryInputs: { ...blankAccessories },
+    slabSubgradeInputs: { ...blankSlabSubgradeInputs },
+    autoFillOptions: {
+      vaporBarrierSfFromSlabSf: template.id === "slab-on-grade",
+      weldedWireFabricSfFromSlabSf: false,
+    },
+    pourCount: 1,
+    pumpTruckInputs: {
+      mobilizations: 0,
+      costPerMobilization: rates.pumpMobilizationEach,
+      tiedToPourCount: false,
+    },
+    unitCosts: unitCostsFromTemplate(template, rates),
+    taxToggles: { ...defaultTaxToggles },
+    calculatedTotals: {
+      concreteCost: 0,
+      rebarCost: 0,
+      accessoriesCost: 0,
+      subgradeBaseCost: 0,
+      laborCost: 0,
+      equipmentCost: 0,
+      pumpTruckCost: 0,
+      subcontractorCost: 0,
+      taxableCost: 0,
+      taxCost: 0,
+      totalCost: 0,
+    },
+  };
+
+  return {
+    ...assembly,
+    calculatedTotals: calculateAssemblyTotals(assembly),
+  };
+}
+
+function applyTemplateToAssembly(
+  assembly: Assembly,
+  template: AssemblyTemplate,
+  rates: DefaultRateTable,
+): Assembly {
+  return {
+    ...assembly,
+    templateId: template.id,
+    name: template.name,
+    pricingMode: template.defaultPricingMode,
+    typicalQuantityFields: template.typicalQuantityFields,
+    typicalAccessoryFields: template.typicalAccessoryFields,
+    defaultCostCategories: template.defaultCostCategories,
+    commonRiskFlags: template.riskFlags,
+    slabSubgradeInputs:
+      template.id === "slab-on-grade"
+        ? assembly.slabSubgradeInputs
+        : { ...blankSlabSubgradeInputs },
+    autoFillOptions: {
+      vaporBarrierSfFromSlabSf: template.id === "slab-on-grade",
+      weldedWireFabricSfFromSlabSf:
+        template.id === "slab-on-grade" &&
+        assembly.autoFillOptions.weldedWireFabricSfFromSlabSf,
+    },
+    unitCosts: unitCostsFromTemplate(template, rates),
+    pumpTruckInputs: {
+      ...assembly.pumpTruckInputs,
+      costPerMobilization: rates.pumpMobilizationEach,
+    },
+  };
+}
+
+function money(value: number) {
+  return currency.format(value);
+}
+
+function formatSavedDate(value?: string) {
+  if (!value) {
+    return "Not saved yet";
+  }
+
+  return new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZone: "America/New_York",
+  }).format(new Date(value));
+}
+
+function numberValue(value: string) {
+  return Number.isFinite(Number(value)) ? Number(value) : 0;
+}
+
+function parseCsv(text: string) {
+  const rows: string[][] = [];
+  let current = "";
+  let row: string[] = [];
+  let inQuotes = false;
+
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    const nextCharacter = text[index + 1];
+
+    if (character === '"' && inQuotes && nextCharacter === '"') {
+      current += '"';
+      index += 1;
+      continue;
+    }
+
+    if (character === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+
+    if (character === "," && !inQuotes) {
+      row.push(current.trim());
+      current = "";
+      continue;
+    }
+
+    if ((character === "\n" || character === "\r") && !inQuotes) {
+      if (character === "\r" && nextCharacter === "\n") {
+        index += 1;
+      }
+
+      row.push(current.trim());
+      if (row.some((cell) => cell !== "")) {
+        rows.push(row);
+      }
+      row = [];
+      current = "";
+      continue;
+    }
+
+    current += character;
+  }
+
+  row.push(current.trim());
+  if (row.some((cell) => cell !== "")) {
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function normalizeHeader(value: string, index: number) {
+  return value.trim() || `Column ${index + 1}`;
+}
+
+function guessTakeoffColumnMap(headers: string[]): TakeoffColumnMap {
+  const map = { ...emptyTakeoffColumnMap };
+
+  headers.forEach((header) => {
+    const normalized = header.toLowerCase().replace(/[^a-z0-9]+/g, " ");
+
+    if (!map.itemName && /\b(item|name|description|scope)\b/.test(normalized)) {
+      map.itemName = header;
+    } else if (
+      !map.assemblyType &&
+      /\b(assembly|type|category|scope group)\b/.test(normalized)
+    ) {
+      map.assemblyType = header;
+    } else if (!map.quantity && /\b(qty|quantity|total)\b/.test(normalized)) {
+      map.quantity = header;
+    } else if (!map.unit && /\b(unit|uom)\b/.test(normalized)) {
+      map.unit = header;
+    } else if (!map.areaSf && /\b(area|sf|sq ft|square feet)\b/.test(normalized)) {
+      map.areaSf = header;
+    } else if (!map.lengthLf && /\b(length|lf|linear feet)\b/.test(normalized)) {
+      map.lengthLf = header;
+    } else if (!map.volumeCy && /\b(volume|cy|cubic yards)\b/.test(normalized)) {
+      map.volumeCy = header;
+    } else if (!map.countEa && /\b(count|ea|each)\b/.test(normalized)) {
+      map.countEa = header;
+    } else if (!map.notes && /\b(note|notes|comment|comments)\b/.test(normalized)) {
+      map.notes = header;
+    }
+  });
+
+  return map;
+}
+
+function numericCell(value: string) {
+  const cleaned = value.replace(/[$,\s]/g, "");
+  return Number.isFinite(Number(cleaned)) ? Number(cleaned) : 0;
+}
+
+function getTakeoffCell(
+  row: TakeoffPreviewRow,
+  columnMap: TakeoffColumnMap,
+  field: TakeoffColumnKey,
+) {
+  const header = columnMap[field];
+  return header ? row.values[header] ?? "" : "";
+}
+
+function resolveAssemblyTemplateId(value: string) {
+  const normalized = value.trim().toLowerCase().replace(/[_-]+/g, " ");
+
+  if (!normalized) {
+    return null;
+  }
+
+  const directTemplate = assemblyTemplates.find(
+    (template) =>
+      template.id.toLowerCase() === normalized ||
+      template.name.toLowerCase() === normalized,
+  );
+
+  return directTemplate?.id ?? assemblyTypeAliases[normalized] ?? null;
+}
+
+function normalizeTakeoffRows(
+  rows: TakeoffPreviewRow[],
+  columnMap: TakeoffColumnMap,
+) {
+  const itemNameCounts = rows.reduce<Record<string, number>>((counts, row) => {
+    const itemName = getTakeoffCell(row, columnMap, "itemName").trim();
+    if (itemName) {
+      counts[itemName.toLowerCase()] = (counts[itemName.toLowerCase()] ?? 0) + 1;
+    }
+
+    return counts;
+  }, {});
+
+  return rows.map<NormalizedTakeoffRow>((row) => {
+    const itemName = getTakeoffCell(row, columnMap, "itemName").trim();
+    const assemblyType = getTakeoffCell(row, columnMap, "assemblyType").trim();
+    const unit = getTakeoffCell(row, columnMap, "unit").trim();
+    const quantity = numericCell(getTakeoffCell(row, columnMap, "quantity"));
+    const explicitAreaSf = numericCell(getTakeoffCell(row, columnMap, "areaSf"));
+    const explicitLengthLf = numericCell(getTakeoffCell(row, columnMap, "lengthLf"));
+    const explicitVolumeCy = numericCell(getTakeoffCell(row, columnMap, "volumeCy"));
+    const explicitCountEa = numericCell(getTakeoffCell(row, columnMap, "countEa"));
+    const normalizedUnit = unit.toLowerCase();
+    const templateId = resolveAssemblyTemplateId(assemblyType);
+    const areaSf =
+      explicitAreaSf || (["sf", "sqft", "sq ft"].includes(normalizedUnit) ? quantity : 0);
+    const lengthLf =
+      explicitLengthLf || (["lf", "lnft", "linear feet"].includes(normalizedUnit) ? quantity : 0);
+    const volumeCy =
+      explicitVolumeCy || (["cy", "cyd", "cubic yards"].includes(normalizedUnit) ? quantity : 0);
+    const countEa =
+      explicitCountEa || (["ea", "each", "count"].includes(normalizedUnit) ? quantity : 0);
+    const warnings: string[] = [];
+
+    if (!unit && quantity > 0) {
+      warnings.push("Missing unit");
+    }
+    if (!quantity && !areaSf && !lengthLf && !volumeCy && !countEa) {
+      warnings.push("Missing quantity");
+    }
+    if (!templateId) {
+      warnings.push("Unknown assembly type");
+    }
+    if (itemName && itemNameCounts[itemName.toLowerCase()] > 1) {
+      warnings.push("Duplicate item name");
+    }
+    if (
+      (volumeCy > 0 && volumeCy < 0.1) ||
+      areaSf > 100000 ||
+      lengthLf > 10000 ||
+      volumeCy > 5000 ||
+      countEa > 10000
+    ) {
+      warnings.push("Quantity looks unusually high or low");
+    }
+
+    return {
+      id: row.id,
+      itemName,
+      assemblyType,
+      templateId,
+      quantity,
+      unit,
+      areaSf,
+      lengthLf,
+      volumeCy,
+      countEa,
+      notes: getTakeoffCell(row, columnMap, "notes").trim(),
+      warnings,
+    };
+  });
+}
+
+function createEstimate({
+  today = "",
+  now = "",
+  estimateId = "estimate-draft",
+  assemblyId = "assembly-draft",
+}: {
+  today?: string;
+  now?: string;
+  estimateId?: string;
+  assemblyId?: string;
+} = {}): Estimate {
+  return {
+    id: estimateId,
+    status: "Draft",
+    createdAt: now,
+    updatedAt: now,
+    defaultRates: defaultRateTable,
+    projectName: "Durata Phase 1 Estimate",
+    location: "",
+    date: today,
+    preparedFor: "",
+    proposalNumber: "",
+    drawingDate: "",
+    specificationDate: "",
+    addendaReviewed: "",
+    bidDueDate: "",
+    proposalValidDays: 30,
+    showDetailedCostBreakdown: false,
+    structuralDrawingsOnly: true,
+    warrantyYears: 1,
+    includePayIfPaid: true,
+    includeLiquidatedDamagesClause: true,
+    termsVersion: "standard",
+    projectSpecificTermNotes: "",
+    customQualifications: "",
+    projectSquareFeet: 0,
+    taxRatePercent: 6,
+    overheadPercent: 10,
+    profitPercent: 12,
+    pumpPricingMode: "project",
+    projectPourCount: 1,
+    projectPumpTruckInputs: {
+      mobilizations: 0,
+      costPerMobilization: defaultRateTable.pumpMobilizationEach,
+      tiedToPourCount: false,
+    },
+    assemblies: [newAssembly(assemblyTemplates[0], defaultRateTable, assemblyId)],
+    riskFlags: globalRiskLabels,
+    costs: {
+      labor: 0,
+      concreteMaterial: 0,
+      rebarMaterial: 0,
+      accessories: 0,
+      subgradeBase: 0,
+      equipment: 0,
+      pumpTrucks: 0,
+      subcontractor: 0,
+      tax: 0,
+      overhead: 0,
+      profit: 0,
+    },
+  };
+}
+
+function isEstimateStatus(value: unknown): value is EstimateStatus {
+  return estimateStatuses.includes(value as EstimateStatus);
+}
+
+function isTermsVersion(value: unknown): value is Estimate["termsVersion"] {
+  return value === "standard" || value === "fullProtective";
+}
+
+function normalizeEstimate(value: unknown): Estimate | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const raw = value as Partial<Estimate>;
+  const fallback = createEstimate();
+  const defaultRates = {
+    ...defaultRateTable,
+    ...(raw.defaultRates && typeof raw.defaultRates === "object"
+      ? raw.defaultRates
+      : {}),
+  };
+
+  return {
+    ...fallback,
+    ...raw,
+    id: typeof raw.id === "string" && raw.id ? raw.id : fallback.id,
+    status: isEstimateStatus(raw.status) ? raw.status : "Draft",
+    createdAt:
+      typeof raw.createdAt === "string" && raw.createdAt
+        ? raw.createdAt
+        : fallback.createdAt,
+    updatedAt:
+      typeof raw.updatedAt === "string" && raw.updatedAt
+        ? raw.updatedAt
+        : fallback.updatedAt,
+    defaultRates,
+    projectName:
+      typeof raw.projectName === "string" ? raw.projectName : fallback.projectName,
+    location: typeof raw.location === "string" ? raw.location : "",
+    date: typeof raw.date === "string" ? raw.date : "",
+    termsVersion: isTermsVersion(raw.termsVersion)
+      ? raw.termsVersion
+      : "standard",
+    projectPumpTruckInputs: {
+      ...fallback.projectPumpTruckInputs,
+      ...(raw.projectPumpTruckInputs &&
+      typeof raw.projectPumpTruckInputs === "object"
+        ? raw.projectPumpTruckInputs
+        : {}),
+    },
+    assemblies: Array.isArray(raw.assemblies)
+      ? raw.assemblies.map((assembly) => ({
+          ...assembly,
+          calculatedTotals: calculateAssemblyTotals(assembly),
+        }))
+      : fallback.assemblies,
+    riskFlags: Array.isArray(raw.riskFlags) ? raw.riskFlags : fallback.riskFlags,
+    costs: {
+      ...fallback.costs,
+      ...(raw.costs && typeof raw.costs === "object" ? raw.costs : {}),
+    },
+  };
+}
+
+function normalizeSavedEstimate(value: unknown): SavedEstimate | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const raw = value as Partial<SavedEstimate>;
+  const estimate = normalizeEstimate(raw.estimate);
+
+  if (!estimate) {
+    return null;
+  }
+
+  return toSavedEstimate(estimate);
+}
+
+function normalizePendingTakeoffImport(value: unknown): PendingTakeoffImport | null {
+  if (!value || typeof value !== "object") {
+    return null;
+  }
+
+  const raw = value as Partial<PendingTakeoffImport>;
+  if (!Array.isArray(raw.rows)) {
+    return null;
+  }
+
+  return {
+    createdAt: typeof raw.createdAt === "string" ? raw.createdAt : undefined,
+    rows: raw.rows.map((row) => {
+      const safeRow =
+        row && typeof row === "object"
+          ? row
+          : {};
+
+      return {
+        id: typeof safeRow.id === "string" ? safeRow.id : undefined,
+        itemName: typeof safeRow.itemName === "string" ? safeRow.itemName : "",
+        assemblyType:
+          typeof safeRow.assemblyType === "string" ? safeRow.assemblyType : "",
+        quantity: typeof safeRow.quantity === "number" ? safeRow.quantity : 0,
+        unit: typeof safeRow.unit === "string" ? safeRow.unit : "",
+        areaSf: typeof safeRow.areaSf === "number" ? safeRow.areaSf : 0,
+        lengthLf: typeof safeRow.lengthLf === "number" ? safeRow.lengthLf : 0,
+        volumeCy: typeof safeRow.volumeCy === "number" ? safeRow.volumeCy : 0,
+        countEa: typeof safeRow.countEa === "number" ? safeRow.countEa : 0,
+        notes: typeof safeRow.notes === "string" ? safeRow.notes : "",
+        warnings: Array.isArray(safeRow.warnings) ? safeRow.warnings : [],
+      };
+    }),
+  };
+}
+
+function estimateSnapshot(estimate: Estimate, rates: DefaultRateTable) {
+  return JSON.stringify({
+    ...estimate,
+    defaultRates: rates,
+  });
+}
+
+export function EstimateBuilder() {
+  const [rates, setRates] = useState<DefaultRateTable>(defaultRateTable);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(
+    assemblyTemplates[0].id,
+  );
+  const [showProposal, setShowProposal] = useState(false);
+  const [savedEstimates, setSavedEstimates] = useState<SavedEstimate[]>([]);
+  const [saveMessage, setSaveMessage] = useState("");
+  const [storageReady, setStorageReady] = useState(false);
+  const [lastSavedSnapshot, setLastSavedSnapshot] = useState("");
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [pendingTakeoffImport, setPendingTakeoffImport] =
+    useState<PendingTakeoffImport | null>(null);
+  const [takeoffImportMessage, setTakeoffImportMessage] = useState("");
+  const [estimate, setEstimate] = useState<Estimate>(() => createEstimate());
+
+  const currentSnapshot = useMemo(
+    () => estimateSnapshot(estimate, rates),
+    [estimate, rates],
+  );
+
+  useEffect(() => {
+    const now = clientTimestamp();
+    const nextEstimate = createEstimate({
+      today: clientIsoDate(),
+      now,
+      estimateId: createClientId("estimate"),
+      assemblyId: createClientId("assembly"),
+    });
+    let rawSavedEstimates: string | null = null;
+
+    try {
+      rawSavedEstimates =
+        globalThis.localStorage?.getItem(ESTIMATE_STORAGE_KEY) ?? null;
+    } catch {
+      rawSavedEstimates = null;
+    }
+
+    const normalizedSavedEstimates = parseSavedEstimates(rawSavedEstimates)
+      .map(normalizeSavedEstimate)
+      .filter((item): item is SavedEstimate => Boolean(item));
+
+    setEstimate(nextEstimate);
+    setRates(nextEstimate.defaultRates);
+    setSavedEstimates(normalizedSavedEstimates);
+    setLastSavedSnapshot(estimateSnapshot(nextEstimate, nextEstimate.defaultRates));
+    setStorageReady(true);
+
+    try {
+      const rawPendingTakeoff = globalThis.localStorage?.getItem(
+        PENDING_TAKEOFF_STORAGE_KEY,
+      );
+      if (rawPendingTakeoff) {
+        setPendingTakeoffImport(
+          normalizePendingTakeoffImport(JSON.parse(rawPendingTakeoff)),
+        );
+      }
+    } catch {
+      setTakeoffImportMessage("Imported takeoff data could not be read.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady) {
+      return;
+    }
+
+    try {
+      globalThis.localStorage?.setItem(
+        ESTIMATE_STORAGE_KEY,
+        serializeSavedEstimates(savedEstimates),
+      );
+    } catch {
+      setSaveMessage("Browser storage is unavailable. Estimate was not saved.");
+    }
+  }, [savedEstimates, storageReady]);
+
+  useEffect(() => {
+    if (!lastSavedSnapshot) {
+      return;
+    }
+
+    setHasUnsavedChanges(currentSnapshot !== lastSavedSnapshot);
+  }, [currentSnapshot, lastSavedSnapshot]);
+
+  useEffect(() => {
+    if (!hasUnsavedChanges) {
+      return;
+    }
+
+    function warnBeforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = "";
+    }
+
+    window.addEventListener("beforeunload", warnBeforeUnload);
+
+    return () => {
+      window.removeEventListener("beforeunload", warnBeforeUnload);
+    };
+  }, [hasUnsavedChanges]);
+
+  const estimateTotals = useMemo(
+    () => calculateEstimateTotals(estimate),
+    [estimate],
+  );
+
+  const assembliesWithTotals = useMemo(
+    () =>
+      estimate.assemblies.map((assembly) => ({
+        ...assembly,
+        calculatedTotals: calculateAssemblyTotals(assembly),
+      })),
+    [estimate.assemblies],
+  );
+
+  function updateEstimateField(
+    field: keyof Pick<
+      Estimate,
+      | "projectName"
+      | "location"
+      | "date"
+      | "preparedFor"
+      | "proposalNumber"
+      | "drawingDate"
+      | "specificationDate"
+      | "addendaReviewed"
+      | "bidDueDate"
+      | "projectSpecificTermNotes"
+      | "termsVersion"
+      | "customQualifications"
+      | "projectSquareFeet"
+      | "taxRatePercent"
+      | "overheadPercent"
+      | "profitPercent"
+      | "projectPourCount"
+      | "proposalValidDays"
+      | "warrantyYears"
+    >,
+    value: string,
+  ) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      [field]:
+        [
+          "projectName",
+          "location",
+          "date",
+          "preparedFor",
+          "proposalNumber",
+          "drawingDate",
+          "specificationDate",
+          "addendaReviewed",
+          "bidDueDate",
+          "projectSpecificTermNotes",
+          "termsVersion",
+          "customQualifications",
+        ].includes(field)
+          ? value
+          : numberValue(value),
+    }));
+  }
+
+  function updateEstimateToggle(
+    field: keyof Pick<
+      Estimate,
+      | "showDetailedCostBreakdown"
+      | "structuralDrawingsOnly"
+      | "includePayIfPaid"
+      | "includeLiquidatedDamagesClause"
+    >,
+    checked: boolean,
+  ) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      [field]: checked,
+    }));
+  }
+
+  function updatePumpPricingMode(value: PumpPricingMode) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      pumpPricingMode: value,
+    }));
+  }
+
+  function updateProjectPump(field: keyof PumpTruckInputs, value: string | boolean) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      projectPumpTruckInputs: {
+        ...current.projectPumpTruckInputs,
+        [field]: typeof value === "boolean" ? value : numberValue(value),
+      },
+    }));
+  }
+
+  function updateQuantityInput(
+    assemblyId: string,
+    field: QuantityField,
+    value: string,
+  ) {
+    const nextValue = numberValue(value);
+
+    updateAssembly(assemblyId, (current) => ({
+      ...current,
+      quantityInputs: {
+        ...current.quantityInputs,
+        [field]: nextValue,
+      },
+      accessoryInputs:
+        field === "squareFeet"
+          ? {
+              ...current.accessoryInputs,
+              vaporBarrierSf: current.autoFillOptions.vaporBarrierSfFromSlabSf
+                ? nextValue
+                : current.accessoryInputs.vaporBarrierSf,
+              weldedWireFabricSf: current.autoFillOptions
+                .weldedWireFabricSfFromSlabSf
+                ? nextValue
+                : current.accessoryInputs.weldedWireFabricSf,
+            }
+          : current.accessoryInputs,
+    }));
+  }
+
+  function updateAssembly(
+    assemblyId: string,
+    updater: (assembly: Assembly) => Assembly,
+  ) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      assemblies: current.assemblies.map((assembly) => {
+        if (assembly.id !== assemblyId) {
+          return assembly;
+        }
+
+        const updated = updater(assembly);
+        return {
+          ...updated,
+          calculatedTotals: calculateAssemblyTotals(updated),
+        };
+      }),
+    }));
+  }
+
+  function updateRiskFlag(
+    flagId: string,
+    field: "checked" | "note",
+    value: boolean | string,
+  ) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      riskFlags: current.riskFlags.map((flag) =>
+        flag.id === flagId
+          ? field === "checked"
+            ? { ...flag, checked: Boolean(value) }
+            : { ...flag, note: String(value) }
+          : flag,
+      ),
+    }));
+  }
+
+  function addAssembly() {
+    const template =
+      assemblyTemplates.find((item) => item.id === selectedTemplateId) ??
+      assemblyTemplates[0];
+
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      assemblies: [...current.assemblies, newAssembly(template, rates)],
+    }));
+  }
+
+  function removeAssembly(assemblyId: string) {
+    setHasUnsavedChanges(true);
+    setEstimate((current) => ({
+      ...current,
+      assemblies: current.assemblies.filter(
+        (assembly) => assembly.id !== assemblyId,
+      ),
+    }));
+  }
+
+  function updateRate(field: keyof DefaultRateTable, value: string) {
+    const nextValue = numberValue(value);
+
+    setHasUnsavedChanges(true);
+    setRates((current) => ({
+      ...current,
+      [field]: nextValue,
+    }));
+    setEstimate((current) => ({
+      ...current,
+      defaultRates: {
+        ...current.defaultRates,
+        [field]: nextValue,
+      },
+    }));
+  }
+
+  function assemblyFromTakeoffRow(row: PendingTakeoffImport["rows"][number]) {
+    const templateId = resolveAssemblyTemplateId(row.assemblyType ?? "");
+    const template =
+      assemblyTemplates.find((item) => item.id === templateId) ??
+      assemblyTemplates[0];
+    const assembly = newAssembly(template, rates);
+    const itemName = row.itemName?.trim();
+    const notes = row.notes?.trim();
+    const countEa = row.countEa ?? 0;
+    const nextAccessoryInputs = {
+      ...assembly.accessoryInputs,
+      dowelsCount: template.typicalAccessoryFields.includes("dowelsCount")
+        ? countEa
+        : assembly.accessoryInputs.dowelsCount,
+      anchorBoltsCount: template.typicalAccessoryFields.includes("anchorBoltsCount")
+        ? countEa
+        : assembly.accessoryInputs.anchorBoltsCount,
+      vaporBarrierSf:
+        template.id === "slab-on-grade" &&
+        template.typicalAccessoryFields.includes("vaporBarrierSf")
+          ? row.areaSf ?? 0
+          : assembly.accessoryInputs.vaporBarrierSf,
+      weldedWireFabricSf:
+        template.id === "slab-on-grade" &&
+        template.typicalAccessoryFields.includes("weldedWireFabricSf")
+          ? row.areaSf ?? 0
+          : assembly.accessoryInputs.weldedWireFabricSf,
+      curingCompoundSf:
+        template.typicalAccessoryFields.includes("curingCompoundSf")
+          ? row.areaSf ?? 0
+          : assembly.accessoryInputs.curingCompoundSf,
+    };
+    const importedAssembly = {
+      ...assembly,
+      name: [itemName || template.name, notes].filter(Boolean).join(" - "),
+      quantityInputs: {
+        ...assembly.quantityInputs,
+        concreteCy: row.volumeCy ?? 0,
+        squareFeet: row.areaSf ?? 0,
+        linearFeet: row.lengthLf ?? 0,
+      },
+      accessoryInputs: nextAccessoryInputs,
+    };
+
+    return {
+      ...importedAssembly,
+      calculatedTotals: calculateAssemblyTotals(importedAssembly),
+    };
+  }
+
+  function addPendingTakeoffToEstimate() {
+    if (!pendingTakeoffImport || pendingTakeoffImport.rows.length === 0) {
+      setTakeoffImportMessage("No imported takeoff rows are ready.");
+      return;
+    }
+
+    try {
+      const importedAssemblies = pendingTakeoffImport.rows.map(assemblyFromTakeoffRow);
+
+      setHasUnsavedChanges(true);
+      setEstimate((current) => ({
+        ...current,
+        assemblies: [...current.assemblies, ...importedAssemblies],
+      }));
+      globalThis.localStorage?.removeItem(PENDING_TAKEOFF_STORAGE_KEY);
+      setPendingTakeoffImport(null);
+      setTakeoffImportMessage(
+        `Added ${importedAssemblies.length} takeoff assemblies to this estimate.`,
+      );
+    } catch {
+      setTakeoffImportMessage(
+        "Could not add imported takeoff data. The estimate was not changed.",
+      );
+    }
+  }
+
+  function dismissPendingTakeoffImport() {
+    try {
+      globalThis.localStorage?.removeItem(PENDING_TAKEOFF_STORAGE_KEY);
+    } catch {
+      // Ignore storage cleanup errors; dismissing should still clear the banner.
+    }
+
+    setPendingTakeoffImport(null);
+    setTakeoffImportMessage("Imported takeoff data dismissed.");
+  }
+
+  function persistEstimate(nextEstimate: Estimate, message: string) {
+    const saved = toSavedEstimate(nextEstimate);
+    const nextSavedEstimates = [
+      saved,
+      ...savedEstimates.filter((item) => item.id !== nextEstimate.id),
+    ];
+
+    setEstimate(nextEstimate);
+    setSavedEstimates(nextSavedEstimates);
+    setLastSavedSnapshot(estimateSnapshot(nextEstimate, nextEstimate.defaultRates));
+    setHasUnsavedChanges(false);
+    setSaveMessage(message);
+  }
+
+  function saveCurrentEstimate() {
+    const nextEstimate = {
+      ...estimate,
+      defaultRates: rates,
+      updatedAt: clientTimestamp(),
+    };
+
+    persistEstimate(nextEstimate, "Estimate saved.");
+  }
+
+  function canDiscardUnsavedChanges() {
+    if (!hasUnsavedChanges) {
+      return true;
+    }
+
+    return globalThis.confirm(
+      "This estimate has unsaved changes. Continue without saving them?",
+    );
+  }
+
+  function openEstimate(savedEstimate: SavedEstimate) {
+    if (!canDiscardUnsavedChanges()) {
+      return;
+    }
+
+    const normalizedEstimate =
+      normalizeEstimate(savedEstimate.estimate) ?? createEstimate();
+    const normalizedRates = normalizedEstimate.defaultRates ?? defaultRateTable;
+
+    setEstimate(normalizedEstimate);
+    setRates(normalizedRates);
+    setLastSavedSnapshot(estimateSnapshot(normalizedEstimate, normalizedRates));
+    setHasUnsavedChanges(false);
+    setSaveMessage(`Opened ${savedEstimate.projectName || "saved estimate"}.`);
+  }
+
+  function duplicateEstimate(savedEstimate: SavedEstimate) {
+    if (!canDiscardUnsavedChanges()) {
+      return;
+    }
+
+    const now = clientTimestamp();
+    const duplicate = {
+      ...savedEstimate.estimate,
+      id: createClientId("estimate"),
+      status: "Draft" as EstimateStatus,
+      projectName: `${savedEstimate.estimate.projectName || "Estimate"} Copy`,
+      createdAt: now,
+      updatedAt: now,
+      defaultRates: savedEstimate.estimate.defaultRates ?? defaultRateTable,
+    };
+
+    const saved = toSavedEstimate(duplicate);
+    const nextSavedEstimates = [saved, ...savedEstimates];
+
+    setEstimate(duplicate);
+    setRates(duplicate.defaultRates);
+    setSavedEstimates(nextSavedEstimates);
+    setLastSavedSnapshot(estimateSnapshot(duplicate, duplicate.defaultRates));
+    setHasUnsavedChanges(false);
+    setSaveMessage("Estimate duplicated.");
+  }
+
+  function deleteEstimate(estimateId: string) {
+    if (estimate.id === estimateId && !canDiscardUnsavedChanges()) {
+      return;
+    }
+
+    const nextSavedEstimates = savedEstimates.filter(
+      (item) => item.id !== estimateId,
+    );
+
+    setSavedEstimates(nextSavedEstimates);
+
+    if (estimate.id === estimateId) {
+      const now = clientTimestamp();
+      const nextEstimate = createEstimate({
+        today: clientIsoDate(),
+        now,
+        estimateId: createClientId("estimate"),
+        assemblyId: createClientId("assembly"),
+      });
+      setEstimate(nextEstimate);
+      setRates(defaultRateTable);
+      setLastSavedSnapshot(estimateSnapshot(nextEstimate, defaultRateTable));
+      setHasUnsavedChanges(false);
+    }
+
+    setSaveMessage("Estimate deleted.");
+  }
+
+  function startNewEstimate() {
+    if (!canDiscardUnsavedChanges()) {
+      return;
+    }
+
+    const now = clientTimestamp();
+    const nextEstimate = createEstimate({
+      today: clientIsoDate(),
+      now,
+      estimateId: createClientId("estimate"),
+      assemblyId: createClientId("assembly"),
+    });
+    setEstimate(nextEstimate);
+    setRates(nextEstimate.defaultRates);
+    setLastSavedSnapshot(estimateSnapshot(nextEstimate, nextEstimate.defaultRates));
+    setHasUnsavedChanges(false);
+    setSaveMessage("Started a new draft estimate.");
+  }
+
+  function updateStatus(status: EstimateStatus) {
+    const nextEstimate = {
+      ...estimate,
+      status,
+      defaultRates: rates,
+      updatedAt: clientTimestamp(),
+    };
+
+    persistEstimate(nextEstimate, `Status updated to ${status}.`);
+  }
+
+  if (showProposal) {
+    return (
+      <ProposalPreview
+        estimate={{
+          ...estimate,
+          assemblies: assembliesWithTotals,
+        }}
+        totals={estimateTotals}
+        onBack={() => setShowProposal(false)}
+      />
+    );
+  }
+
+  return (
+    <main className="space-y-6">
+      <section className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+            Estimate Builder
+          </p>
+          <h1 className="mt-2 text-3xl font-semibold text-concrete-900">
+            Concrete Assemblies
+          </h1>
+          <p className="mt-2 max-w-3xl text-concrete-500">
+            Build each scope item as self-performed, subcontracted labor/formwork/equipment,
+            or subcontracted turnkey while keeping material, pump, tax, and markup visible.
+          </p>
+        </div>
+        <button
+          className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+          type="button"
+          onClick={() => setShowProposal(true)}
+        >
+          Generate Proposal
+        </button>
+      </section>
+
+      {pendingTakeoffImport ? (
+        <section className="rounded-lg border border-durata-green/30 bg-green-50 p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-concrete-900">
+                Imported takeoff data is ready. Add to this estimate?
+              </p>
+              <p className="mt-1 text-sm text-concrete-600">
+                {pendingTakeoffImport.rows.length} normalized rows are waiting.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                className="rounded-md bg-durata-green px-4 py-2 text-sm font-semibold text-white hover:bg-concrete-900"
+                type="button"
+                onClick={addPendingTakeoffToEstimate}
+              >
+                Add to Estimate
+              </button>
+              <button
+                className="rounded-md border border-concrete-100 bg-white px-4 py-2 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+                type="button"
+                onClick={dismissPendingTakeoffImport}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {takeoffImportMessage ? (
+        <p className="rounded-lg border border-concrete-100 bg-white p-3 text-sm font-semibold text-concrete-700 shadow-sm">
+          {takeoffImportMessage}
+        </p>
+      ) : null}
+
+      <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-semibold text-concrete-900">
+              Saved Estimates
+            </h2>
+            <p className="mt-1 text-sm text-concrete-500">
+              Save this estimate locally in your browser, reopen it later, or
+              duplicate it as a new draft.
+            </p>
+            <p className="mt-2 text-xs text-concrete-500">
+              Last modified: {formatSavedDate(estimate.updatedAt)}
+              {hasUnsavedChanges ? (
+                <span className="ml-2 font-semibold text-amber-700">
+                  Unsaved changes
+                </span>
+              ) : null}
+            </p>
+            {saveMessage ? (
+              <p className="mt-2 text-sm font-semibold text-durata-green">
+                {saveMessage}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="space-y-2 text-sm font-medium text-concrete-900">
+              <span>Status</span>
+              <select
+                className="h-11 rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                value={estimate.status}
+                onChange={(event) =>
+                  updateStatus(event.target.value as EstimateStatus)
+                }
+              >
+                {estimateStatuses.map((status) => (
+                  <option key={status} value={status}>
+                    {status}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="h-11 rounded-md border border-concrete-100 px-4 text-sm font-semibold text-concrete-900 hover:bg-concrete-50"
+              type="button"
+              onClick={startNewEstimate}
+            >
+              New
+            </button>
+            <button
+              className="h-11 rounded-md bg-durata-green px-4 text-sm font-semibold text-white hover:bg-concrete-900"
+              type="button"
+              onClick={saveCurrentEstimate}
+            >
+              Save Estimate
+            </button>
+          </div>
+        </div>
+
+        {savedEstimates.length > 0 ? (
+          <div className="mt-5 overflow-hidden rounded-lg border border-concrete-100">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-concrete-50">
+                <tr>
+                  <th className="border-b border-concrete-100 p-3">Project</th>
+                  <th className="border-b border-concrete-100 p-3">Status</th>
+                  <th className="border-b border-concrete-100 p-3">Updated</th>
+                  <th className="border-b border-concrete-100 p-3 text-right">
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {savedEstimates.map((savedEstimate) => (
+                  <tr key={savedEstimate.id}>
+                    <td className="border-b border-concrete-100 p-3">
+                      <p className="font-semibold text-concrete-900">
+                        {savedEstimate.projectName || "Untitled Estimate"}
+                      </p>
+                      {savedEstimate.location ? (
+                        <p className="text-xs text-concrete-500">
+                          {savedEstimate.location}
+                        </p>
+                      ) : null}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3">
+                      {savedEstimate.status}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-500">
+                      {formatSavedDate(savedEstimate.updatedAt)}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3">
+                      <div className="flex justify-end gap-2">
+                        <button
+                          className="rounded-md border border-concrete-100 px-3 py-2 text-xs font-semibold text-concrete-900 hover:bg-concrete-50"
+                          type="button"
+                          onClick={() => openEstimate(savedEstimate)}
+                        >
+                          Open
+                        </button>
+                        <button
+                          className="rounded-md border border-concrete-100 px-3 py-2 text-xs font-semibold text-concrete-900 hover:bg-concrete-50"
+                          type="button"
+                          onClick={() => duplicateEstimate(savedEstimate)}
+                        >
+                          Duplicate
+                        </button>
+                        <button
+                          className="rounded-md border border-red-200 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50"
+                          type="button"
+                          onClick={() => deleteEstimate(savedEstimate.id)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="mt-5 rounded-lg border border-dashed border-concrete-100 bg-concrete-50 p-4 text-sm text-concrete-500">
+            No saved estimates yet. Click Save to store the current estimate in
+            this browser.
+          </div>
+        )}
+      </section>
+
+      <section className="grid gap-4 rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:grid-cols-4">
+        <TextInput
+          label="Project name"
+          value={estimate.projectName}
+          onChange={(value) => updateEstimateField("projectName", value)}
+        />
+        <TextInput
+          label="Location"
+          value={estimate.location}
+          onChange={(value) => updateEstimateField("location", value)}
+        />
+        <TextInput
+          label="Date"
+          type="date"
+          value={estimate.date}
+          onChange={(value) => updateEstimateField("date", value)}
+        />
+        <NumberInput
+          label="Project SF"
+          value={estimate.projectSquareFeet}
+          onChange={(value) => updateEstimateField("projectSquareFeet", value)}
+        />
+        <NumberInput
+          label="Tax %"
+          value={estimate.taxRatePercent}
+          onChange={(value) => updateEstimateField("taxRatePercent", value)}
+        />
+        <NumberInput
+          label="Overhead %"
+          value={estimate.overheadPercent}
+          onChange={(value) => updateEstimateField("overheadPercent", value)}
+        />
+        <NumberInput
+          label="Profit %"
+          value={estimate.profitPercent}
+          onChange={(value) => updateEstimateField("profitPercent", value)}
+        />
+        <NumberInput
+          label="Project pours"
+          value={estimate.projectPourCount}
+          onChange={(value) => updateEstimateField("projectPourCount", value)}
+        />
+      </section>
+
+      <section className="grid gap-4 rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:grid-cols-4">
+        <TextInput
+          label="Prepared for / GC"
+          value={estimate.preparedFor}
+          onChange={(value) => updateEstimateField("preparedFor", value)}
+        />
+        <TextInput
+          label="Proposal number"
+          value={estimate.proposalNumber}
+          onChange={(value) => updateEstimateField("proposalNumber", value)}
+        />
+        <TextInput
+          label="Drawing date"
+          type="date"
+          value={estimate.drawingDate}
+          onChange={(value) => updateEstimateField("drawingDate", value)}
+        />
+        <TextInput
+          label="Specification date"
+          type="date"
+          value={estimate.specificationDate}
+          onChange={(value) => updateEstimateField("specificationDate", value)}
+        />
+        <TextInput
+          label="Addenda reviewed"
+          value={estimate.addendaReviewed}
+          onChange={(value) => updateEstimateField("addendaReviewed", value)}
+        />
+        <TextInput
+          label="Bid due date"
+          type="date"
+          value={estimate.bidDueDate}
+          onChange={(value) => updateEstimateField("bidDueDate", value)}
+        />
+        <NumberInput
+          label="Proposal valid days"
+          value={estimate.proposalValidDays}
+          onChange={(value) => updateEstimateField("proposalValidDays", value)}
+        />
+        <NumberInput
+          label="Warranty years"
+          value={estimate.warrantyYears}
+          onChange={(value) => updateEstimateField("warrantyYears", value)}
+        />
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Terms Version</span>
+          <select
+            className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+            value={estimate.termsVersion}
+            onChange={(event) =>
+              updateEstimateField("termsVersion", event.target.value)
+            }
+          >
+            <option value="standard">Standard Terms</option>
+            <option value="fullProtective">Full Protective Terms</option>
+          </select>
+        </label>
+        <div className="space-y-3 rounded-md border border-concrete-100 bg-concrete-50 p-3">
+          <Checkbox
+            label="Show detailed cost breakdown"
+            checked={estimate.showDetailedCostBreakdown}
+            onChange={(checked) =>
+              updateEstimateToggle("showDetailedCostBreakdown", checked)
+            }
+          />
+          <Checkbox
+            label="Structural drawings only"
+            checked={estimate.structuralDrawingsOnly}
+            onChange={(checked) =>
+              updateEstimateToggle("structuralDrawingsOnly", checked)
+            }
+          />
+          <Checkbox
+            label="Include pay-if-paid language"
+            checked={estimate.includePayIfPaid}
+            onChange={(checked) =>
+              updateEstimateToggle("includePayIfPaid", checked)
+            }
+          />
+          <Checkbox
+            label="Include LD clause language"
+            checked={estimate.includeLiquidatedDamagesClause}
+            onChange={(checked) =>
+              updateEstimateToggle("includeLiquidatedDamagesClause", checked)
+            }
+          />
+        </div>
+        <label className="space-y-2 text-sm font-medium text-concrete-900 lg:col-span-2">
+          <span>Notes / custom qualifications</span>
+          <textarea
+            className="min-h-24 w-full rounded-md border border-concrete-100 px-3 py-2 text-sm outline-none focus:border-durata-green"
+            value={estimate.customQualifications}
+            onChange={(event) =>
+              updateEstimateField("customQualifications", event.target.value)
+            }
+          />
+        </label>
+        <label className="space-y-2 text-sm font-medium text-concrete-900 lg:col-span-2">
+          <span>Project-specific term notes</span>
+          <textarea
+            className="min-h-24 w-full rounded-md border border-concrete-100 px-3 py-2 text-sm outline-none focus:border-durata-green"
+            value={estimate.projectSpecificTermNotes}
+            onChange={(event) =>
+              updateEstimateField("projectSpecificTermNotes", event.target.value)
+            }
+          />
+        </label>
+      </section>
+
+      <ProjectPumpPanel
+        mode={estimate.pumpPricingMode}
+        projectPourCount={estimate.projectPourCount}
+        pumpInputs={estimate.projectPumpTruckInputs}
+        onModeChange={updatePumpPricingMode}
+        onPumpChange={updateProjectPump}
+      />
+
+      <RateTableEditor rates={rates} onChange={updateRate} />
+
+      <section className="grid gap-4 lg:grid-cols-4">
+        <SummaryCard label="Total cost" value={money(estimateTotals.totalCost)} />
+        <SummaryCard label="Sell price" value={money(estimateTotals.sellPrice)} strong />
+        <SummaryCard label="Gross margin" value={`${estimateTotals.grossMarginPercent.toFixed(2)}%`} />
+        <SummaryCard
+          label={`Price per SF${
+            estimateTotals.pricePerSfSource === "slab"
+              ? " (slab SF)"
+              : estimateTotals.pricePerSfSource === "project"
+                ? " (project SF)"
+                : ""
+          }`}
+          value={estimateTotals.pricePerSf === null ? "N/A" : money(estimateTotals.pricePerSf)}
+        />
+      </section>
+
+      <section className="grid gap-4 lg:grid-cols-3">
+        <div className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm lg:col-span-2">
+          <h2 className="text-xl font-semibold text-concrete-900">
+            Estimate Summary
+          </h2>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <MiniTotal label="Concrete material" value={estimateTotals.concreteMaterial} />
+            <MiniTotal label="Rebar material" value={estimateTotals.rebarMaterial} />
+            <MiniTotal label="Accessories" value={estimateTotals.accessories} />
+            <MiniTotal label="Subgrade/base" value={estimateTotals.subgradeBase} />
+            <MiniTotal label="Labor" value={estimateTotals.labor} />
+            <MiniTotal label="Equipment" value={estimateTotals.equipment} />
+            <MiniTotal label="Pump trucks" value={estimateTotals.pumpTrucks} />
+            <MiniTotal label="Subcontractor" value={estimateTotals.subcontractor} />
+            <MiniTotal label="Tax" value={estimateTotals.tax} />
+            <MiniTotal label="Overhead" value={estimateTotals.overhead} />
+            <MiniTotal label="Profit" value={estimateTotals.profit} />
+            <MiniTotal label="Gross profit" value={estimateTotals.grossProfit} />
+          </div>
+        </div>
+
+        <RiskChecklist
+          flags={estimate.riskFlags}
+          onChange={updateRiskFlag}
+        />
+      </section>
+
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <h2 className="text-xl font-semibold text-concrete-900">
+            Assemblies
+          </h2>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="space-y-2 text-sm font-medium text-concrete-900">
+              <span>Assembly template</span>
+              <select
+                className="h-11 min-w-56 rounded-md border border-concrete-100 bg-white px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+                value={selectedTemplateId}
+                onChange={(event) => setSelectedTemplateId(event.target.value)}
+              >
+                {assemblyTemplates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {template.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="h-11 rounded-md bg-durata-green px-4 text-sm font-semibold text-white hover:bg-concrete-900"
+              type="button"
+              onClick={addAssembly}
+            >
+              Add assembly
+            </button>
+          </div>
+        </div>
+
+        {assembliesWithTotals.map((assembly, index) => (
+          <article
+            key={assembly.id}
+            className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold uppercase tracking-wide text-concrete-500">
+                  Assembly {index + 1}
+                </p>
+                <div className="mt-3 grid gap-3 lg:grid-cols-2">
+                  <label className="space-y-2 text-sm font-medium text-concrete-900">
+                    <span>Assembly type</span>
+                    <select
+                      className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+                      value={assembly.templateId}
+                      onChange={(event) =>
+                        updateAssembly(assembly.id, (current) => {
+                          const template =
+                            assemblyTemplates.find(
+                              (item) => item.id === event.target.value,
+                            ) ?? assemblyTemplates[0];
+
+                          return applyTemplateToAssembly(current, template, rates);
+                        })
+                      }
+                    >
+                      {assemblyTemplates.map((template) => (
+                        <option key={template.id} value={template.id}>
+                          {template.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-2 text-sm font-medium text-concrete-900">
+                    <span>Pricing mode</span>
+                    <select
+                      className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+                      value={assembly.pricingMode}
+                      onChange={(event) =>
+                        updateAssembly(assembly.id, (current) => ({
+                          ...current,
+                          pricingMode: event.target.value as PricingMode,
+                        }))
+                      }
+                    >
+                      {pricingModes.map((mode) => (
+                        <option key={mode.value} value={mode.value}>
+                          {mode.label}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="text-xs font-normal text-concrete-500">
+                      {pricingModes.find((mode) => mode.value === assembly.pricingMode)?.help}
+                    </p>
+                  </label>
+                </div>
+              </div>
+
+              <div className="text-right">
+                <p className="text-sm text-concrete-500">Assembly total</p>
+                <p className="text-2xl font-semibold text-concrete-900">
+                  {money(assembly.calculatedTotals.totalCost)}
+                </p>
+                {estimate.assemblies.length > 1 ? (
+                  <button
+                    className="mt-2 text-sm font-semibold text-red-700"
+                    type="button"
+                    onClick={() => removeAssembly(assembly.id)}
+                  >
+                    Remove
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="mt-5 grid gap-5 xl:grid-cols-2">
+              <InputPanel title="Quantity Inputs">
+                {assembly.typicalQuantityFields.map((field) => (
+                  <NumberInput
+                    key={field}
+                    label={quantityFieldLabels[field]}
+                    value={assembly.quantityInputs[field]}
+                    onChange={(value) =>
+                      updateQuantityInput(assembly.id, field, value)
+                    }
+                  />
+                ))}
+                <NumberInput
+                  label="Number of pours"
+                  value={assembly.pourCount}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      pourCount: numberValue(value),
+                    }))
+                  }
+                />
+              </InputPanel>
+
+              <InputPanel title="Unit Costs">
+                <NumberInput
+                  label="$/CY concrete"
+                  value={assembly.unitCosts.concretePerCy}
+                  disabled={assembly.pricingMode === "subcontractedTurnkey"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        concretePerCy: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+                <NumberInput
+                  label="$/ton rebar"
+                  value={assembly.unitCosts.rebarPerTon}
+                  disabled={assembly.pricingMode === "subcontractedTurnkey"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        rebarPerTon: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+                <NumberInput
+                  label="Labor $/HR"
+                  value={assembly.unitCosts.laborRatePerHour}
+                  disabled={assembly.pricingMode !== "selfPerform"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        laborRatePerHour: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+                <NumberInput
+                  label="Labor HRS/CY"
+                  value={assembly.unitCosts.laborHoursPerCy}
+                  disabled={assembly.pricingMode !== "selfPerform"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        laborHoursPerCy: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+                <NumberInput
+                  label="Equipment"
+                  value={assembly.unitCosts.equipment}
+                  disabled={assembly.pricingMode !== "selfPerform"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        equipment: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+                <NumberInput
+                  label={
+                    assembly.pricingMode === "subcontractedTurnkey"
+                      ? "Turnkey subcontract"
+                      : "Sub labor/form/equip"
+                  }
+                  value={assembly.unitCosts.subcontractor}
+                  disabled={assembly.pricingMode === "selfPerform"}
+                  onChange={(value) =>
+                    updateAssembly(assembly.id, (current) => ({
+                      ...current,
+                      unitCosts: {
+                        ...current.unitCosts,
+                        subcontractor: numberValue(value),
+                      },
+                    }))
+                  }
+                />
+              </InputPanel>
+            </div>
+
+            <div className="mt-5 grid gap-5 xl:grid-cols-2">
+              <AccessoryInputsPanel assembly={assembly} updateAssembly={updateAssembly} />
+              <PumpAndTaxPanel
+                assembly={assembly}
+                pumpPricingMode={estimate.pumpPricingMode}
+                updateAssembly={updateAssembly}
+              />
+            </div>
+
+            {assembly.templateId === "slab-on-grade" ? (
+              <div className="mt-5">
+                <SlabOptionsPanel
+                  assembly={assembly}
+                  updateAssembly={updateAssembly}
+                />
+              </div>
+            ) : null}
+
+            <div className="mt-5 grid gap-3 border-t border-concrete-100 pt-4 lg:grid-cols-2">
+              <TagList
+                label="Default cost categories"
+                values={assembly.defaultCostCategories.map(
+                  (category) => costCategoryLabels[category],
+                )}
+              />
+              <TagList label="Common template risk flags" values={assembly.commonRiskFlags} />
+            </div>
+
+            <div className="mt-5 grid gap-3 border-t border-concrete-100 pt-4 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-7">
+              <MiniTotal label="Concrete" value={assembly.calculatedTotals.concreteCost} />
+              <MiniTotal label="Rebar" value={assembly.calculatedTotals.rebarCost} />
+              <MiniTotal label="Accessories" value={assembly.calculatedTotals.accessoriesCost} />
+              <MiniTotal label="Labor" value={assembly.calculatedTotals.laborCost} />
+              <MiniTotal label="Equipment" value={assembly.calculatedTotals.equipmentCost} />
+              <MiniTotal label="Pump" value={assembly.calculatedTotals.pumpTruckCost} />
+              <MiniTotal label="Subcontractor" value={assembly.calculatedTotals.subcontractorCost} />
+            </div>
+          </article>
+        ))}
+      </section>
+    </main>
+  );
+}
+
+function AccessoryInputsPanel({
+  assembly,
+  updateAssembly,
+}: {
+  assembly: Assembly;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+}) {
+  const disabled = assembly.pricingMode === "subcontractedTurnkey";
+
+  function updateInput(field: keyof AccessoryInputs, value: string) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      accessoryInputs: {
+        ...current.accessoryInputs,
+        [field]: numberValue(value),
+      },
+    }));
+  }
+
+  function updateCost(field: keyof AccessoryUnitCosts, value: string) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      unitCosts: {
+        ...current.unitCosts,
+        accessories: {
+          ...current.unitCosts.accessories,
+          [field]: numberValue(value),
+        },
+      },
+    }));
+  }
+
+  return (
+    <InputPanel title="Accessories">
+      {accessoryInputCostPairs
+        .filter((pair) => assembly.typicalAccessoryFields.includes(pair.input))
+        .flatMap((pair) => {
+          const input = (
+            <NumberInput
+              key={pair.input}
+              label={accessoryFieldLabels[pair.input]}
+              value={assembly.accessoryInputs[pair.input]}
+              disabled={disabled}
+              onChange={(value) => updateInput(pair.input, value)}
+            />
+          );
+
+          if (!pair.cost) {
+            return [input];
+          }
+
+          const cost = pair.cost;
+
+          return [
+            input,
+            <NumberInput
+              key={cost}
+              label={accessoryCostLabels[cost]}
+              value={assembly.unitCosts.accessories[cost]}
+              disabled={disabled}
+              onChange={(value) => updateCost(cost, value)}
+            />,
+          ];
+        })}
+    </InputPanel>
+  );
+}
+
+function PumpAndTaxPanel({
+  assembly,
+  pumpPricingMode,
+  updateAssembly,
+}: {
+  assembly: Assembly;
+  pumpPricingMode: PumpPricingMode;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+}) {
+  const turnkey = assembly.pricingMode === "subcontractedTurnkey";
+  const projectPumpMode = pumpPricingMode === "project";
+
+  function updatePump(field: keyof PumpTruckInputs, value: string | boolean) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      pumpTruckInputs: {
+        ...current.pumpTruckInputs,
+        [field]: typeof value === "boolean" ? value : numberValue(value),
+      },
+    }));
+  }
+
+  function updateTax(field: keyof TaxToggles, checked: boolean) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      taxToggles: {
+        ...current.taxToggles,
+        [field]: checked,
+      },
+    }));
+  }
+
+  return (
+    <div className="space-y-5">
+      <InputPanel title="Pump Trucks">
+        <NumberInput label="Pump mobilizations" value={assembly.pumpTruckInputs.mobilizations} disabled={turnkey || projectPumpMode || assembly.pumpTruckInputs.tiedToPourCount} onChange={(value) => updatePump("mobilizations", value)} />
+        <NumberInput label="Cost per pump mob" value={assembly.pumpTruckInputs.costPerMobilization} disabled={turnkey || projectPumpMode} onChange={(value) => updatePump("costPerMobilization", value)} />
+        <Checkbox label="Tie pump mobilizations to pour count" checked={assembly.pumpTruckInputs.tiedToPourCount} disabled={turnkey || projectPumpMode} onChange={(checked) => updatePump("tiedToPourCount", checked)} />
+        <div className="rounded-md border border-concrete-100 bg-concrete-50 p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+            Total pump cost
+          </p>
+          <p className="mt-1 text-lg font-semibold text-concrete-900">
+            {money(assembly.calculatedTotals.pumpTruckCost)}
+          </p>
+        </div>
+      </InputPanel>
+      {projectPumpMode ? (
+        <p className="text-sm text-concrete-500">
+          Project-level pump pricing is active, so this assembly pump cost is
+          not included in the estimate total.
+        </p>
+      ) : null}
+
+      <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+          Sales Tax Toggles
+        </h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <Checkbox label="Concrete material taxable" checked={assembly.taxToggles.concreteMaterialTaxable} disabled={turnkey} onChange={(checked) => updateTax("concreteMaterialTaxable", checked)} />
+          <Checkbox label="Rebar material taxable" checked={assembly.taxToggles.rebarMaterialTaxable} disabled={turnkey} onChange={(checked) => updateTax("rebarMaterialTaxable", checked)} />
+          <Checkbox label="Accessories taxable" checked={assembly.taxToggles.accessoriesTaxable} disabled={turnkey} onChange={(checked) => updateTax("accessoriesTaxable", checked)} />
+          <Checkbox label="Equipment taxable" checked={assembly.taxToggles.equipmentTaxable} onChange={(checked) => updateTax("equipmentTaxable", checked)} />
+          <Checkbox label="Subcontractor taxable" checked={assembly.taxToggles.subcontractorTaxable} onChange={(checked) => updateTax("subcontractorTaxable", checked)} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SlabOptionsPanel({
+  assembly,
+  updateAssembly,
+}: {
+  assembly: Assembly;
+  updateAssembly: (assemblyId: string, updater: (assembly: Assembly) => Assembly) => void;
+}) {
+  function updateSubgrade(
+    field: keyof SlabSubgradeInputs,
+    value: string | boolean,
+  ) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      slabSubgradeInputs: {
+        ...current.slabSubgradeInputs,
+        [field]: typeof value === "boolean" ? value : numberValue(value),
+      },
+    }));
+  }
+
+  function updateStoneUnit(value: "CY" | "tons") {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      slabSubgradeInputs: {
+        ...current.slabSubgradeInputs,
+        stoneBaseUnit: value,
+      },
+    }));
+  }
+
+  function updateAutoFill(
+    field: "vaporBarrierSfFromSlabSf" | "weldedWireFabricSfFromSlabSf",
+    checked: boolean,
+  ) {
+    updateAssembly(assembly.id, (current) => ({
+      ...current,
+      autoFillOptions: {
+        ...current.autoFillOptions,
+        [field]: checked,
+      },
+      accessoryInputs: {
+        ...current.accessoryInputs,
+        vaporBarrierSf:
+          field === "vaporBarrierSfFromSlabSf" && checked
+            ? current.quantityInputs.squareFeet
+            : current.accessoryInputs.vaporBarrierSf,
+        weldedWireFabricSf:
+          field === "weldedWireFabricSfFromSlabSf" && checked
+            ? current.quantityInputs.squareFeet
+            : current.accessoryInputs.weldedWireFabricSf,
+      },
+    }));
+  }
+
+  return (
+    <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+        Slab-On-Grade Options
+      </h3>
+      <div className="mt-3 grid gap-4 xl:grid-cols-3">
+        <div className="space-y-3 rounded-md border border-concrete-100 bg-white p-3">
+          <Checkbox
+            label="Include stone base"
+            checked={assembly.slabSubgradeInputs.stoneBaseEnabled}
+            onChange={(checked) => updateSubgrade("stoneBaseEnabled", checked)}
+          />
+          <div className="grid gap-3 sm:grid-cols-3">
+            <NumberInput
+              label="Stone qty"
+              value={assembly.slabSubgradeInputs.stoneBaseQuantity}
+              disabled={!assembly.slabSubgradeInputs.stoneBaseEnabled}
+              onChange={(value) => updateSubgrade("stoneBaseQuantity", value)}
+            />
+            <label className="space-y-2 text-sm font-medium text-concrete-900">
+              <span>Unit</span>
+              <select
+                className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green disabled:bg-concrete-100"
+                disabled={!assembly.slabSubgradeInputs.stoneBaseEnabled}
+                value={assembly.slabSubgradeInputs.stoneBaseUnit}
+                onChange={(event) => updateStoneUnit(event.target.value as "CY" | "tons")}
+              >
+                <option value="tons">tons</option>
+                <option value="CY">CY</option>
+              </select>
+            </label>
+            <NumberInput
+              label="Stone unit cost"
+              value={assembly.slabSubgradeInputs.stoneBaseUnitCost}
+              disabled={!assembly.slabSubgradeInputs.stoneBaseEnabled}
+              onChange={(value) => updateSubgrade("stoneBaseUnitCost", value)}
+            />
+          </div>
+        </div>
+
+        <div className="space-y-3 rounded-md border border-concrete-100 bg-white p-3">
+          <Checkbox
+            label="Include grading/prep allowance"
+            checked={assembly.slabSubgradeInputs.gradingPrepEnabled}
+            onChange={(checked) => updateSubgrade("gradingPrepEnabled", checked)}
+          />
+          <NumberInput
+            label="Grading/prep allowance"
+            value={assembly.slabSubgradeInputs.gradingPrepAllowance}
+            disabled={!assembly.slabSubgradeInputs.gradingPrepEnabled}
+            onChange={(value) => updateSubgrade("gradingPrepAllowance", value)}
+          />
+          <Checkbox
+            label="Include compaction/proof roll"
+            checked={assembly.slabSubgradeInputs.compactionProofRollEnabled}
+            onChange={(checked) =>
+              updateSubgrade("compactionProofRollEnabled", checked)
+            }
+          />
+          <NumberInput
+            label="Compaction/proof roll allowance"
+            value={assembly.slabSubgradeInputs.compactionProofRollAllowance}
+            disabled={!assembly.slabSubgradeInputs.compactionProofRollEnabled}
+            onChange={(value) =>
+              updateSubgrade("compactionProofRollAllowance", value)
+            }
+          />
+        </div>
+
+        <div className="space-y-3 rounded-md border border-concrete-100 bg-white p-3">
+          <Checkbox
+            label="Auto-fill vapor barrier SF from slab SF"
+            checked={assembly.autoFillOptions.vaporBarrierSfFromSlabSf}
+            onChange={(checked) =>
+              updateAutoFill("vaporBarrierSfFromSlabSf", checked)
+            }
+          />
+          <Checkbox
+            label="Auto-fill WWF SF from slab SF"
+            checked={assembly.autoFillOptions.weldedWireFabricSfFromSlabSf}
+            onChange={(checked) =>
+              updateAutoFill("weldedWireFabricSfFromSlabSf", checked)
+            }
+          />
+          <MiniTotal
+            label="Subgrade/base"
+            value={assembly.calculatedTotals.subgradeBaseCost}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TakeoffImportPanel({
+  headers,
+  rows,
+  columnMap,
+  importableCount,
+  message,
+  onFileSelected,
+  onColumnMapChange,
+  onAddRows,
+}: {
+  headers: string[];
+  rows: NormalizedTakeoffRow[];
+  columnMap: TakeoffColumnMap;
+  importableCount: number;
+  message: string;
+  onFileSelected: (file: File | null) => void;
+  onColumnMapChange: (field: TakeoffColumnKey, header: string) => void;
+  onAddRows: () => void;
+}) {
+  const previewRows = rows.slice(0, 10);
+  const warningCount = rows.reduce((total, row) => total + row.warnings.length, 0);
+
+  return (
+    <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+            Takeoff Import
+          </p>
+          <h2 className="mt-1 text-xl font-semibold text-concrete-900">
+            CSV Measurements
+          </h2>
+          <p className="mt-1 max-w-3xl text-sm text-concrete-500">
+            Import a CSV exported from Bluebeam, STACK, PlanSwift, or Excel,
+            map the columns, preview warnings, then add valid rows as estimate
+            assemblies.
+          </p>
+        </div>
+        <label className="inline-flex h-11 cursor-pointer items-center rounded-md bg-durata-green px-4 text-sm font-semibold text-white hover:bg-concrete-900">
+          Upload CSV
+          <input
+            accept=".csv,text/csv"
+            className="sr-only"
+            type="file"
+            onChange={(event) => {
+              onFileSelected(event.target.files?.[0] ?? null);
+              event.target.value = "";
+            }}
+          />
+        </label>
+      </div>
+
+      {message ? (
+        <p className="mt-3 text-sm font-semibold text-concrete-700">{message}</p>
+      ) : null}
+
+      {headers.length > 0 ? (
+        <div className="mt-5 space-y-5">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+            {takeoffColumnOptions
+              .filter((option) => option.key !== "ignore")
+              .map((option) => (
+                <label
+                  key={option.key}
+                  className="space-y-2 text-sm font-medium text-concrete-900"
+                >
+                  <span>{option.label}</span>
+                  <select
+                    className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                    value={columnMap[option.key]}
+                    onChange={(event) =>
+                      onColumnMapChange(option.key, event.target.value)
+                    }
+                  >
+                    <option value="">Not mapped</option>
+                    {headers.map((header) => (
+                      <option key={header} value={header}>
+                        {header}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-concrete-100 bg-concrete-50 p-3 text-sm">
+            <p className="text-concrete-600">
+              {rows.length} rows loaded. {importableCount} rows are ready to add.
+              {warningCount > 0 ? ` ${warningCount} warnings found.` : ""}
+            </p>
+            <button
+              className="rounded-md bg-concrete-900 px-4 py-2 text-sm font-semibold text-white hover:bg-durata-green disabled:cursor-not-allowed disabled:bg-concrete-300"
+              disabled={importableCount === 0}
+              type="button"
+              onClick={onAddRows}
+            >
+              Add Imported Rows
+            </button>
+          </div>
+
+          <div className="overflow-hidden rounded-lg border border-concrete-100">
+            <table className="w-full border-collapse text-left text-sm">
+              <thead className="bg-concrete-50">
+                <tr>
+                  <th className="border-b border-concrete-100 p-3">Item</th>
+                  <th className="border-b border-concrete-100 p-3">Assembly</th>
+                  <th className="border-b border-concrete-100 p-3">Qty</th>
+                  <th className="border-b border-concrete-100 p-3">Unit</th>
+                  <th className="border-b border-concrete-100 p-3">Mapped Qty</th>
+                  <th className="border-b border-concrete-100 p-3">Warnings</th>
+                </tr>
+              </thead>
+              <tbody>
+                {previewRows.map((row) => (
+                  <tr key={row.id}>
+                    <td className="border-b border-concrete-100 p-3 font-medium text-concrete-900">
+                      {row.itemName || "Unnamed item"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {row.assemblyType || "Not mapped"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {row.quantity || "-"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {row.unit || "-"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3 text-concrete-600">
+                      {[
+                        row.volumeCy ? `${row.volumeCy} CY` : "",
+                        row.areaSf ? `${row.areaSf} SF` : "",
+                        row.lengthLf ? `${row.lengthLf} LF` : "",
+                        row.countEa ? `${row.countEa} EA` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(", ") || "-"}
+                    </td>
+                    <td className="border-b border-concrete-100 p-3">
+                      {row.warnings.length > 0 ? (
+                        <span className="text-xs font-semibold text-amber-700">
+                          {row.warnings.join("; ")}
+                        </span>
+                      ) : (
+                        <span className="text-xs font-semibold text-durata-green">
+                          Ready
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {rows.length > previewRows.length ? (
+            <p className="text-xs text-concrete-500">
+              Showing first {previewRows.length} rows for preview.
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <div className="mt-5 rounded-lg border border-dashed border-concrete-100 bg-concrete-50 p-4 text-sm text-concrete-500">
+          No CSV loaded yet.
+        </div>
+      )}
+    </section>
+  );
+}
+
+function RiskChecklist({
+  flags,
+  onChange,
+}: {
+  flags: RiskFlag[];
+  onChange: (flagId: string, field: "checked" | "note", value: boolean | string) => void;
+}) {
+  const activeCount = flags.filter((flag) => flag.checked).length;
+
+  return (
+    <div className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-xl font-semibold text-concrete-900">Risk Checklist</h2>
+        <span className="rounded-full bg-concrete-50 px-3 py-1 text-xs font-semibold text-concrete-500">
+          {activeCount} flagged
+        </span>
+      </div>
+      <div className="mt-4 space-y-3">
+        {flags.map((flag) => (
+          <div key={flag.id} className="space-y-2 rounded-md border border-concrete-100 p-3">
+            <Checkbox
+              label={flag.label}
+              checked={flag.checked}
+              onChange={(checked) => onChange(flag.id, "checked", checked)}
+            />
+            {flag.checked ? (
+              <input
+                className="h-10 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+                placeholder="Note or exclusion language"
+                value={flag.note}
+                onChange={(event) => onChange(flag.id, "note", event.target.value)}
+              />
+            ) : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function ProjectPumpPanel({
+  mode,
+  projectPourCount,
+  pumpInputs,
+  onModeChange,
+  onPumpChange,
+}: {
+  mode: PumpPricingMode;
+  projectPourCount: number;
+  pumpInputs: PumpTruckInputs;
+  onModeChange: (mode: PumpPricingMode) => void;
+  onPumpChange: (field: keyof PumpTruckInputs, value: string | boolean) => void;
+}) {
+  const mobilizations = pumpInputs.tiedToPourCount
+    ? projectPourCount
+    : pumpInputs.mobilizations;
+
+  return (
+    <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+      <div className="grid gap-4 lg:grid-cols-4">
+        <label className="space-y-2 text-sm font-medium text-concrete-900">
+          <span>Pump truck pricing</span>
+          <select
+            className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm font-semibold text-concrete-900 outline-none focus:border-durata-green"
+            value={mode}
+            onChange={(event) => onModeChange(event.target.value as PumpPricingMode)}
+          >
+            <option value="project">Project level</option>
+            <option value="assembly">Per assembly</option>
+          </select>
+        </label>
+        <NumberInput
+          label="Project pump mobilizations"
+          value={pumpInputs.mobilizations}
+          disabled={mode !== "project" || pumpInputs.tiedToPourCount}
+          onChange={(value) => onPumpChange("mobilizations", value)}
+        />
+        <NumberInput
+          label="Cost per pump mob"
+          value={pumpInputs.costPerMobilization}
+          disabled={mode !== "project"}
+          onChange={(value) => onPumpChange("costPerMobilization", value)}
+        />
+        <div className="rounded-md border border-concrete-100 bg-concrete-50 p-3">
+          <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+            Project pump total
+          </p>
+          <p className="mt-1 text-lg font-semibold text-concrete-900">
+            {mode === "project"
+              ? money(mobilizations * pumpInputs.costPerMobilization)
+              : "Not counted here"}
+          </p>
+        </div>
+      </div>
+      <div className="mt-3">
+        <Checkbox
+          label="Tie project pump mobilizations to project pour count"
+          checked={pumpInputs.tiedToPourCount}
+          disabled={mode !== "project"}
+          onChange={(checked) => onPumpChange("tiedToPourCount", checked)}
+        />
+      </div>
+      {mode === "project" ? (
+        <p className="mt-3 text-sm text-concrete-500">
+          Assembly pump inputs are disabled while project-level pump pricing is
+          active, which prevents accidental double counting.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function RateTableEditor({
+  rates,
+  onChange,
+}: {
+  rates: DefaultRateTable;
+  onChange: (field: keyof DefaultRateTable, value: string) => void;
+}) {
+  return (
+    <section className="rounded-lg border border-concrete-100 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-concrete-900">
+            Default Rate Table
+          </h2>
+          <p className="mt-1 text-sm text-concrete-500">
+            These editable defaults are used when you add a new assembly from a
+            template.
+          </p>
+        </div>
+      </div>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {defaultRateLabels.map((rate) => (
+          <label
+            key={rate.key}
+            className="space-y-2 text-sm font-medium text-concrete-900"
+          >
+            <span>
+              {rate.label} <span className="text-concrete-500">{rate.unit}</span>
+            </span>
+            <input
+              className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+              min="0"
+              step="0.01"
+              type="number"
+              value={rates[rate.key]}
+              onChange={(event) => onChange(rate.key, event.target.value)}
+            />
+          </label>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function TagList({ label, values }: { label: string; values: string[] }) {
+  return (
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+        {label}
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {values.map((value) => (
+          <span
+            key={value}
+            className="rounded-full bg-concrete-50 px-3 py-1 text-xs font-semibold text-concrete-500"
+          >
+            {value}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function InputPanel({
+  title,
+  children,
+}: {
+  title: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border border-concrete-100 bg-concrete-50 p-4">
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-durata-green">
+        {title}
+      </h3>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">{children}</div>
+    </div>
+  );
+}
+
+function TextInput({
+  label,
+  value,
+  onChange,
+  type = "text",
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  type?: string;
+}) {
+  return (
+    <label className="space-y-2 text-sm font-medium text-concrete-900">
+      <span>{label}</span>
+      <input
+        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green"
+        type={type}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+function NumberInput({
+  label,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="space-y-2 text-sm font-medium text-concrete-900">
+      <span>{label}</span>
+      <input
+        className="h-11 w-full rounded-md border border-concrete-100 px-3 text-sm outline-none focus:border-durata-green disabled:bg-concrete-100 disabled:text-concrete-500"
+        disabled={disabled}
+        min="0"
+        step="0.01"
+        type="number"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  );
+}
+
+function Checkbox({
+  label,
+  checked,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="flex items-center gap-2 text-sm font-medium text-concrete-900">
+      <input
+        className="h-4 w-4 accent-durata-green"
+        checked={checked}
+        disabled={disabled}
+        type="checkbox"
+        onChange={(event) => onChange(event.target.checked)}
+      />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+function SummaryCard({
+  label,
+  value,
+  strong = false,
+}: {
+  label: string;
+  value: string;
+  strong?: boolean;
+}) {
+  return (
+    <div className="rounded-lg border border-concrete-100 bg-white p-4 shadow-sm">
+      <p className="text-sm text-concrete-500">{label}</p>
+      <p
+        className={`mt-1 text-2xl font-semibold ${
+          strong ? "text-durata-green" : "text-concrete-900"
+        }`}
+      >
+        {value}
+      </p>
+    </div>
+  );
+}
+
+function MiniTotal({ label, value }: { label: string; value: number }) {
+  return (
+    <div>
+      <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+        {label}
+      </p>
+      <p className="mt-1 text-base font-semibold text-concrete-900">
+        {money(value)}
+      </p>
+    </div>
+  );
+}

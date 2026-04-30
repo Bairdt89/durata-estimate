@@ -1,0 +1,65 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+}
+
+body {
+  margin: 0;
+  background: #f7f7f5;
+  color: #2b2b27;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+@media print {
+  @page {
+    margin: 0.55in 0.6in;
+  }
+
+  body {
+    background: #ffffff;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .proposal-print {
+    margin: 0;
+    max-width: none;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  .proposal-block,
+  .proposal-section,
+  .proposal-print section,
+  .proposal-print table,
+  .proposal-print tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .proposal-print h1,
+  .proposal-print h2,
+  .proposal-print h3,
+  .proposal-heading {
+    break-after: avoid;
+    page-break-after: avoid;
+  }
+
+  .proposal-heading + .proposal-section-content {
+    break-before: avoid;
+    page-break-before: avoid;
+  }
+
+  .proposal-section-content {
+    orphans: 3;
+    widows: 3;
+  }
+}
