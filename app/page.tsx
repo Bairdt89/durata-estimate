@@ -8,7 +8,7 @@ export default function DashboardPage() {
           Dashboard
         </p>
         <h1 className="mt-2 text-3xl font-semibold text-concrete-900">
-          Durata Concrete Estimator
+          Durata Estimate
         </h1>
         <p className="mt-2 max-w-3xl text-concrete-500">
           Phase 1 starting point for project setup, concrete assembly entry,

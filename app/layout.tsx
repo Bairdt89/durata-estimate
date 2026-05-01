@@ -3,8 +3,8 @@ import "./globals.css";
 import { AppShell } from "@/components/layout/AppShell";
 
 export const metadata: Metadata = {
-  title: "Durata Concrete Estimator",
-  description: "Private estimating engine for Durata Concrete Solutions.",
+  title: "Durata Estimate",
+  description: "Durata Estimate.",
 };
 
 export default function RootLayout({
