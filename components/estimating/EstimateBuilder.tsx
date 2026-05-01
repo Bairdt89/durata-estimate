@@ -5924,6 +5924,7 @@ type AssemblySuggestion = {
   value: number;
   unit: string;
   description: string;
+  confidence: QuantityConfidence;
 };
 
 type AssemblySuggestionSet = {
@@ -6629,16 +6630,18 @@ function buildAssemblySuggestions(assembly: Assembly): AssemblySuggestionSet | n
         label: "Suggested rebar",
         value: rebarTons,
         unit: "tons",
+        confidence: "Medium",
         description: `Based on 25 lbs/CY. Typical range: ${rebarLowTons.toFixed(
           2,
         )}-${rebarHighTons.toFixed(2)} tons at 20-30 lbs/CY.`,
       },
       {
-        label: "Suggested chairs/bolsters",
+        label: "Suggested chairs",
         value: chairBolsterLf,
         unit: "LF",
+        confidence: "Medium",
         description:
-          "Allowance equal to footing LF for reinforcing support accessories.",
+          "Typical allowance: 1 LF of chairs/bolsters per 1-2 LF of footing.",
       },
     );
 
@@ -6688,6 +6691,7 @@ function buildAssemblySuggestions(assembly: Assembly): AssemblySuggestionSet | n
         label: "Suggested vapor barrier",
         value: suggestedVaporBarrierSf,
         unit: "SF",
+        confidence: "High",
         description: "Matched to slab area.",
       });
     }
@@ -6697,6 +6701,7 @@ function buildAssemblySuggestions(assembly: Assembly): AssemblySuggestionSet | n
         label: "Suggested sawcut",
         value: suggestedSawcutLf,
         unit: "LF",
+        confidence: "Medium",
         description: "Approx. 1 LF per 5 SF.",
       });
     }
@@ -6706,6 +6711,7 @@ function buildAssemblySuggestions(assembly: Assembly): AssemblySuggestionSet | n
         label: "Suggested expansion joint",
         value: suggestedExpansionJointLf,
         unit: "LF",
+        confidence: "Low",
         description: "Estimated square-slab perimeter from SF.",
       });
     }
@@ -6776,12 +6782,14 @@ function buildAssemblySuggestions(assembly: Assembly): AssemblySuggestionSet | n
         label: "Suggested formwork",
         value: formworkSf,
         unit: "SF",
+        confidence: "High",
         description: "Two-face formwork: 2 x LF x height.",
       },
       {
         label: "Suggested rebar",
         value: rebarTons,
         unit: "tons",
+        confidence: "Medium",
         description:
           "Based on vertical/horizontal bar spacing assumptions. Verify spacing against drawings.",
       },
@@ -7522,8 +7530,105 @@ function PrimaryTakeoffInputsPanel({
     );
   }
 
+  const suggestionPanel = suggestionSet && suggestionSet.suggestions.length > 0 ? (
+    <div className="rounded-md border border-concrete-100 bg-white p-4 sm:col-span-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <p className="text-sm font-semibold text-concrete-900">
+            Suggested Actions
+          </p>
+          <p className="mt-1 text-xs font-medium text-concrete-500">
+            Suggestions update automatically as takeoff inputs change. Verify
+            against drawings before applying.
+          </p>
+        </div>
+        <button
+          className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900"
+          type="button"
+          onClick={() =>
+            updateAssembly(assembly.id, (current) =>
+              suggestionSet.apply(current),
+            )
+          }
+        >
+          Apply All
+        </button>
+      </div>
+      <div className="mt-3">
+        <p className="text-xs font-semibold uppercase tracking-wide text-concrete-500">
+          Suggested:
+        </p>
+        <ul className="mt-2 grid gap-2 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          {[
+            ["Rebar", "rebar"],
+            ["Formwork", "formwork"],
+            ["Vapor barrier", "vapor barrier"],
+            ["Sawcut", "sawcut"],
+          ].map(([label, match]) => {
+            const suggestion = suggestionSet.suggestions.find((item) =>
+              item.label.toLowerCase().includes(match),
+            );
+
+            return (
+              <li
+                key={label}
+                className={`rounded-md border px-3 py-2 ${
+                  suggestion
+                    ? "border-durata-green/20 bg-durata-green/5 text-durata-green"
+                    : "border-amber-200 bg-amber-50 text-amber-800"
+                }`}
+              >
+                <span className="font-semibold">{label}: </span>
+                {suggestion ? (
+                  <>
+                    <span className="font-bold">
+                      {suggestion.value.toLocaleString()} {suggestion.unit}
+                    </span>
+                    <span className="ml-1 text-xs font-semibold">
+                      ({suggestion.confidence} confidence)
+                    </span>
+                  </>
+                ) : (
+                  <span className="font-bold">Missing</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+      <details className="mt-3 rounded-md border border-concrete-100 bg-white p-3">
+        <summary className="cursor-pointer text-xs font-semibold uppercase tracking-wide text-concrete-600">
+          Review Details
+        </summary>
+        <div className="mt-3 grid gap-2 md:grid-cols-3">
+          {suggestionSet.suggestions.map((suggestion) => (
+            <div
+              key={suggestion.label}
+              className="rounded-md border border-concrete-100 bg-white p-3"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wide text-durata-green">
+                {suggestion.label}
+              </p>
+              <p className="mt-1 text-lg font-semibold text-concrete-900">
+                {suggestion.value.toLocaleString()} {suggestion.unit}
+              </p>
+              <p className="mt-1">
+                <ConfidenceBadge confidence={suggestion.confidence} />
+              </p>
+              <p className="mt-1 text-xs text-concrete-500">
+                {suggestion.description}
+              </p>
+            </div>
+          ))}
+        </div>
+      </details>
+    </div>
+  ) : null;
+
   return (
     <InputPanel title="Primary Takeoff Inputs">
+      {suggestionPanel}
+
       {kind === "footing" ? (
         <>
           {quantityInput("linearFeet", "Length LF")}
@@ -7723,51 +7828,6 @@ function PrimaryTakeoffInputsPanel({
       {kind !== "footing" && kind !== "slab" && kind !== "metalDeck" && kind !== "wall" && kind !== "column"
         ? assembly.typicalQuantityFields.map((field) => quantityInput(field))
         : null}
-
-      {suggestionSet && suggestionSet.suggestions.length > 0 ? (
-        <div className="rounded-md border border-concrete-100 bg-white p-4 sm:col-span-2">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <p className="text-sm font-semibold text-concrete-900">
-                Suggested Values
-              </p>
-              <p className="mt-1 text-xs font-medium text-concrete-500">
-                Suggestions are based on typical construction practices. Verify
-                against drawings.
-              </p>
-            </div>
-            <button
-              className="rounded-md bg-durata-green px-3 py-2 text-xs font-semibold text-white hover:bg-concrete-900"
-              type="button"
-              onClick={() =>
-                updateAssembly(assembly.id, (current) =>
-                  suggestionSet.apply(current),
-                )
-              }
-            >
-              Apply Suggested Values
-            </button>
-          </div>
-          <div className="mt-3 grid gap-2 md:grid-cols-3">
-            {suggestionSet.suggestions.map((suggestion) => (
-              <div
-                key={suggestion.label}
-                className="rounded-md border border-concrete-100 bg-white p-3"
-              >
-                <p className="text-xs font-semibold uppercase tracking-wide text-durata-green">
-                  {suggestion.label}
-                </p>
-                <p className="mt-1 text-lg font-semibold text-concrete-900">
-                  {suggestion.value.toLocaleString()} {suggestion.unit}
-                </p>
-                <p className="mt-1 text-xs text-concrete-500">
-                  {suggestion.description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : null}
 
       <NumberInput
         label="Number of pours"
