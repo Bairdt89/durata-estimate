@@ -87,7 +87,16 @@ export type AutoFillOptions = {
 
 export type QuantityCalcMode = "auto" | "manual";
 
-export type BarSize = "#3" | "#4" | "#5" | "#6" | "#7" | "#8";
+export type BarSize =
+  | "#3"
+  | "#4"
+  | "#5"
+  | "#6"
+  | "#7"
+  | "#8"
+  | "#9"
+  | "#10"
+  | "#11";
 
 export type SlabReinforcementOption = "none" | "wwf" | "rebar";
 
@@ -305,6 +314,95 @@ export type TaxToggles = {
   subcontractorTaxable: boolean;
 };
 
+export type AssemblyAccessoryType =
+  | "vaporBarrier"
+  | "wwfWireMesh"
+  | "reinforcementAccessory"
+  | "formworkAccessory"
+  | "jointSystem"
+  | "sawcutting"
+  | "expansionJoint"
+  | "controlJointFiller"
+  | "keyway"
+  | "waterstop"
+  | "dowels"
+  | "anchorBolts"
+  | "curingCompound"
+  | "formRelease"
+  | "rigidInsulation"
+  | "chamferStrip"
+  | "sleevesBlockoutsAllowance"
+  | "smallToolsConsumablesAllowance"
+  | "customAccessory";
+
+export type AccessoryQuantityMode =
+  | "autoSlabSf"
+  | "autoConcreteCy"
+  | "autoFootingLf"
+  | "autoWallLf"
+  | "autoWallSf"
+  | "manual"
+  | "allowance";
+
+export type AssemblyAccessoryLineItem = {
+  id: string;
+  type: AssemblyAccessoryType;
+  subtype: string;
+  quantityMode: AccessoryQuantityMode;
+  manualQuantity: number;
+  wastePercent: number;
+  unit: "SF" | "LF" | "CY" | "EA" | "GAL" | "RL" | "ALLOW";
+  unitCost: number;
+  included: boolean;
+  note: string;
+};
+
+export type RebarCalculationType =
+  | "continuousFootingLongitudinal"
+  | "footingTransverseBars"
+  | "slabEachWay"
+  | "wallVerticalBars"
+  | "wallHorizontalBars"
+  | "dowelsStarters"
+  | "stirrupsTies"
+  | "matBars"
+  | "manualBarCount"
+  | "manualTonnage"
+  | "allowance";
+
+export type RebarAssemblyLineItem = {
+  id: string;
+  barSize: BarSize;
+  calculationType: RebarCalculationType;
+  spacingInches: number;
+  lengthLf: number;
+  areaSf: number;
+  numberOfBars: number;
+  matsLayers: number;
+  lapWastePercent: number;
+  manualTons: number;
+  unitCostPerTon: number;
+  included: boolean;
+  note: string;
+};
+
+export type PumpPlacementLineItem = {
+  id: string;
+  type: string;
+  quantity: number;
+  unit: "EA" | "HR" | "LF" | "ALLOW";
+  unitCost: number;
+  notes: string;
+};
+
+export type MixAdderLineItem = {
+  id: string;
+  type: string;
+  unitCostPerCy: number;
+  included: boolean;
+  notes: string;
+};
+
 export type AssemblyTotals = {
   concreteCost: number;
   rebarCost: number;
@@ -336,6 +434,10 @@ export type Assembly = {
   quantityCalculator: QuantityCalculator;
   quantityInputs: AssemblyQuantityInputs;
   accessoryInputs: AccessoryInputs;
+  accessoryLineItems: AssemblyAccessoryLineItem[];
+  rebarAssemblyLines: RebarAssemblyLineItem[];
+  pumpPlacementLineItems: PumpPlacementLineItem[];
+  mixAdderLineItems: MixAdderLineItem[];
   slabSubgradeInputs: SlabSubgradeInputs;
   autoFillOptions: AutoFillOptions;
   pourCount: number;
