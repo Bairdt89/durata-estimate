@@ -4,6 +4,7 @@ import type {
   AssemblyAccessoryLineItem,
   Estimate,
   EstimateTotals,
+  FootingStepInputs,
   MixAdderLineItem,
   PumpPlacementLineItem,
   PumpTruckInputs,
@@ -12,6 +13,8 @@ import type {
 } from "@/types/estimate";
 
 const toMoney = (value: number) => Math.round(value * 100) / 100;
+const DEFAULT_FOOTING_STEP_LABOR_HOURS = 1.5;
+const FORMED_FOOTING_LABOR_HOURS_PER_SF = 0.04;
 
 export const rebarWeightsPerFoot = {
   "#3": 0.376,
@@ -30,6 +33,96 @@ function assemblyWallSf(assembly: Assembly) {
     assembly.quantityInputs.linearFeet *
     Math.max(0, assembly.quantityCalculator?.inputs?.wallHeightFeet ?? 0)
   );
+}
+
+function assemblyRebarTons(assembly: Assembly) {
+  const lineTons = (assembly.rebarAssemblyLines ?? []).reduce(
+    (total, line) => total + calculateRebarLineTons(assembly, line),
+    0,
+  );
+
+  return lineTons > 0 ? lineTons : Math.max(0, assembly.quantityInputs.rebarTons);
+}
+
+function isFootingAssembly(assembly: Assembly) {
+  return /footing/i.test(`${assembly.templateId} ${assembly.name}`);
+}
+
+function formworkMethodForAssembly(assembly: Assembly) {
+  return String(
+    (assembly as Assembly & { formworkMethod?: string }).formworkMethod ?? "",
+  );
+}
+
+export function calculateFootingSideFormworkSf(assembly: Assembly): number {
+  if (!isFootingAssembly(assembly)) {
+    return 0;
+  }
+
+  const method = formworkMethodForAssembly(assembly);
+  const lf = Math.max(0, assembly.quantityInputs.linearFeet);
+  const depthFeet =
+    Math.max(0, assembly.quantityCalculator?.inputs?.footingDepthInches ?? 0) /
+    12;
+
+  if (method === "formedOneSide") {
+    return toMoney(lf * depthFeet);
+  }
+
+  if (method === "formedBothSides") {
+    return toMoney(2 * lf * depthFeet);
+  }
+
+  if (method === "formedAllSides") {
+    const widthFeet =
+      Math.max(0, assembly.quantityCalculator?.inputs?.footingWidthInches ?? 0) /
+      12;
+
+    return toMoney(2 * lf * depthFeet + 2 * widthFeet * depthFeet);
+  }
+
+  return 0;
+}
+
+export function calculateAssemblyFormworkSf(assembly: Assembly): number {
+  const footingFormwork = calculateFootingSideFormworkSf(assembly);
+  if (footingFormwork > 0) {
+    return footingFormwork;
+  }
+
+  const inputs = assembly.quantityCalculator?.inputs;
+  const wallSf = assemblyWallSf(assembly);
+  if (/wall/i.test(`${assembly.templateId} ${assembly.name}`) && wallSf > 0) {
+    return toMoney(wallSf * 2);
+  }
+
+  const count = Math.max(1, inputs?.pierColumnCount ?? 1);
+  const height = Math.max(0, inputs?.pierColumnHeightFeet ?? 0);
+  if (/column/i.test(`${assembly.templateId} ${assembly.name}`)) {
+    const widthFeet = Math.max(0, inputs?.pierColumnWidthInches ?? 0) / 12;
+    const depthFeet = Math.max(0, inputs?.pierColumnDepthInches ?? 0) / 12;
+    return toMoney(2 * (widthFeet + depthFeet) * height * count);
+  }
+
+  if (/pier/i.test(`${assembly.templateId} ${assembly.name}`)) {
+    const diameterFeet = Math.max(0, inputs?.diameterInches ?? 0) / 12;
+    const widthFeet = Math.max(0, inputs?.pierColumnWidthInches ?? 0) / 12;
+    const depthFeet = Math.max(0, inputs?.pierColumnDepthInches ?? 0) / 12;
+    const perimeter =
+      diameterFeet > 0 ? Math.PI * diameterFeet : 2 * (widthFeet + depthFeet);
+
+    return toMoney(perimeter * height * count);
+  }
+
+  if (assembly.templateId === "elevated-slab") {
+    return toMoney(Math.max(0, assembly.quantityInputs.squareFeet));
+  }
+
+  return 0;
+}
+
+export function calculateFootingFormworkLaborHours(assembly: Assembly): number {
+  return toMoney(calculateFootingSideFormworkSf(assembly) * FORMED_FOOTING_LABOR_HOURS_PER_SF);
 }
 
 function accessorySubtypeCoverage(subtype: string): number | null {
@@ -79,6 +172,44 @@ export function calculateAccessoryLineBaseQuantity(
 ): number {
   if (!line.included) {
     return 0;
+  }
+
+  if (line.subtype === "tieWire") {
+    return Math.max(1, Math.ceil(assemblyRebarTons(assembly) * 0.5));
+  }
+
+  if (line.subtype === "formRelease" || line.type === "formRelease") {
+    return Math.ceil(calculateAssemblyFormworkSf(assembly) / 400);
+  }
+
+  if (line.subtype === "formTies") {
+    const wallSf = assemblyWallSf(assembly);
+    return wallSf > 0 ? Math.ceil(wallSf / 4) : 0;
+  }
+
+  if (line.subtype === "dobies") {
+    const curtainCount = (assembly.rebarAssemblyLines ?? []).some(
+      (rebarLine) => rebarLine.included && rebarLine.matsLayers >= 2,
+    )
+      ? 2
+      : 1;
+    const wallLf = /wall/i.test(`${assembly.templateId} ${assembly.name}`)
+      ? assembly.quantityInputs.linearFeet
+      : 0;
+    const footingLf = isFootingAssembly(assembly)
+      ? assembly.quantityInputs.linearFeet
+      : 0;
+
+    return Math.ceil(Math.max(wallLf, footingLf) * curtainCount / 4);
+  }
+
+  if (line.subtype === "slabBolsters" || line.subtype === "continuousHighChairs") {
+    const spacingFeet = line.subtype === "continuousHighChairs" ? 4 : 2;
+    return toMoney(Math.max(0, assembly.quantityInputs.squareFeet) / spacingFeet);
+  }
+
+  if (line.type === "curingCompound") {
+    return Math.max(0, assembly.quantityInputs.squareFeet || assemblyWallSf(assembly));
   }
 
   if (line.quantityMode === "allowance") {
@@ -221,6 +352,83 @@ export function calculateRebarLineCost(
   );
 }
 
+export function calculateFootingStepBaseConcreteCy(
+  inputs?: FootingStepInputs,
+): number {
+  if (!inputs || inputs.count <= 0) {
+    return 0;
+  }
+
+  return toMoney(
+    (Math.max(0, inputs.count) *
+      Math.max(0, inputs.stepHeightInches) *
+      Math.max(0, inputs.stepWidthInches) *
+      Math.max(0, inputs.stepLengthInches)) /
+      1728 /
+      27,
+  );
+}
+
+export function calculateFootingStepConcreteCy(assembly: Assembly): number {
+  const inputs = assembly.footingStepInputs;
+
+  if (!inputs) {
+    return 0;
+  }
+
+  return inputs.extraConcreteCyOverride > 0
+    ? toMoney(inputs.extraConcreteCyOverride)
+    : calculateFootingStepBaseConcreteCy(inputs);
+}
+
+export function calculateFootingStepBaseFormworkSf(
+  inputs?: FootingStepInputs,
+): number {
+  if (!inputs || inputs.count <= 0) {
+    return 0;
+  }
+
+  const height = Math.max(0, inputs.stepHeightInches);
+  const width = Math.max(0, inputs.stepWidthInches);
+  const length = Math.max(0, inputs.stepLengthInches);
+
+  return toMoney((Math.max(0, inputs.count) * (height * length + 2 * height * width)) / 144);
+}
+
+export function calculateFootingStepFormworkSf(assembly: Assembly): number {
+  const inputs = assembly.footingStepInputs;
+
+  if (!inputs) {
+    return 0;
+  }
+
+  return inputs.extraFormworkSfOverride > 0
+    ? toMoney(inputs.extraFormworkSfOverride)
+    : calculateFootingStepBaseFormworkSf(inputs);
+}
+
+export function calculateFootingStepLaborHours(assembly: Assembly): number {
+  const inputs = assembly.footingStepInputs;
+
+  if (!inputs || inputs.count <= 0) {
+    return 0;
+  }
+
+  const hoursPerStep =
+    inputs.laborHoursPerStepOverride > 0
+      ? inputs.laborHoursPerStepOverride
+      : DEFAULT_FOOTING_STEP_LABOR_HOURS;
+
+  return toMoney(Math.max(0, inputs.count) * hoursPerStep);
+}
+
+function concreteCyForPricing(assembly: Assembly) {
+  return toMoney(
+    Math.max(0, assembly.quantityInputs.concreteCy) +
+      calculateFootingStepConcreteCy(assembly),
+  );
+}
+
 export function calculateConcreteCost(assembly: Assembly): number {
   const mixAdderCost = (assembly.mixAdderLineItems ?? []).reduce(
     (total, line) => total + calculateMixAdderLineCost(assembly, line),
@@ -228,7 +436,7 @@ export function calculateConcreteCost(assembly: Assembly): number {
   );
 
   return toMoney(
-    assembly.quantityInputs.concreteCy * assembly.unitCosts.concretePerCy +
+    concreteCyForPricing(assembly) * assembly.unitCosts.concretePerCy +
       mixAdderCost,
   );
 }
@@ -291,8 +499,12 @@ export function calculateLaborCost(assembly: Assembly): number {
   }
 
   return toMoney(
-    assembly.quantityInputs.concreteCy *
+    concreteCyForPricing(assembly) *
       assembly.unitCosts.laborHoursPerCy *
+      assembly.unitCosts.laborRatePerHour +
+      calculateFootingFormworkLaborHours(assembly) *
+      assembly.unitCosts.laborRatePerHour +
+      calculateFootingStepLaborHours(assembly) *
       assembly.unitCosts.laborRatePerHour,
   );
 }
@@ -332,7 +544,7 @@ export function calculateMixAdderLineCost(
   }
 
   return toMoney(
-    Math.max(0, assembly.quantityInputs.concreteCy) *
+    concreteCyForPricing(assembly) *
       Math.max(0, line.unitCostPerCy),
   );
 }
@@ -346,6 +558,14 @@ export function calculateAssemblyTotals(assembly: Assembly): AssemblyTotals {
     ? 0
     : calculateSubgradeBaseCost(assembly.slabSubgradeInputs);
   const laborCost = calculateLaborCost(assembly);
+  const footingStepsConcreteCost = isTurnkey
+    ? 0
+    : toMoney(calculateFootingStepConcreteCy(assembly) * assembly.unitCosts.concretePerCy);
+  const footingStepsLaborCost =
+    assembly.pricingMode === "selfPerform"
+      ? toMoney(calculateFootingStepLaborHours(assembly) * assembly.unitCosts.laborRatePerHour)
+      : 0;
+  const footingStepsCost = toMoney(footingStepsConcreteCost + footingStepsLaborCost);
   const equipmentCost =
     assembly.pricingMode === "selfPerform"
       ? toMoney(assembly.unitCosts.equipment)
@@ -377,6 +597,9 @@ export function calculateAssemblyTotals(assembly: Assembly): AssemblyTotals {
     rebarCost,
     accessoriesCost,
     subgradeBaseCost,
+    footingStepsCost,
+    footingStepsConcreteCost,
+    footingStepsLaborCost,
     laborCost,
     equipmentCost,
     pumpTruckCost,

@@ -9,12 +9,12 @@ const navItems = [
 
 export function Sidebar() {
   return (
-    <aside className="hidden w-56 shrink-0 md:block">
-      <nav className="space-y-2">
+    <aside className="w-full shrink-0">
+      <nav className="space-y-1.5">
         {navItems.map((item) => (
           <Link
             key={item.href}
-            className="block rounded-md px-3 py-2 text-sm font-medium text-concrete-900 hover:bg-white hover:text-durata-green"
+            className="block rounded-md px-2 py-1.5 text-[13px] font-medium leading-snug text-concrete-900 hover:bg-white hover:text-durata-green"
             href={item.href}
           >
             {item.label}

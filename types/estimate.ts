@@ -80,6 +80,16 @@ export type SlabSubgradeInputs = {
   compactionProofRollAllowance: number;
 };
 
+export type FootingStepInputs = {
+  count: number;
+  stepHeightInches: number;
+  stepWidthInches: number;
+  stepLengthInches: number;
+  extraConcreteCyOverride: number;
+  extraFormworkSfOverride: number;
+  laborHoursPerStepOverride: number;
+};
+
 export type AutoFillOptions = {
   vaporBarrierSfFromSlabSf: boolean;
   weldedWireFabricSfFromSlabSf: boolean;
@@ -127,6 +137,16 @@ export type QuantityCalculatorInputs = {
   columnBarSize: BarSize;
   tieSpacingInches: number;
   columnFormOption: ColumnFormOption;
+  stairOverallRiseFeet: number;
+  stairOverallRunFeet: number;
+  stairTreadWidthFeet: number;
+  stairRiserHeightInches: number;
+  sidewalkWidthFeet: number;
+  sidewalkLengthFeet: number;
+  sidewalkThicknessInches: number;
+  equipmentPadLengthFeet: number;
+  equipmentPadWidthFeet: number;
+  equipmentPadThicknessInches: number;
 };
 
 export type QuantityCalculatorModes = {
@@ -408,6 +428,9 @@ export type AssemblyTotals = {
   rebarCost: number;
   accessoriesCost: number;
   subgradeBaseCost: number;
+  footingStepsCost: number;
+  footingStepsConcreteCost: number;
+  footingStepsLaborCost: number;
   laborCost: number;
   equipmentCost: number;
   pumpTruckCost: number;
@@ -439,6 +462,7 @@ export type Assembly = {
   pumpPlacementLineItems: PumpPlacementLineItem[];
   mixAdderLineItems: MixAdderLineItem[];
   slabSubgradeInputs: SlabSubgradeInputs;
+  footingStepInputs: FootingStepInputs;
   autoFillOptions: AutoFillOptions;
   pourCount: number;
   pumpTruckInputs: PumpTruckInputs;

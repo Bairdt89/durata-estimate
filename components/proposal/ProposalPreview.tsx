@@ -22,7 +22,8 @@ const scopeGroups = [
   "General concrete scope",
   "Foundations",
   "Slab-on-grade",
-  "Elevated slabs",
+  "Elevated Slab-on-Forms",
+  "Slab-on-Deck",
   "CIP walls",
   "Columns",
   "Stairs",
@@ -48,7 +49,9 @@ function assemblyGroup(assembly: Assembly): ScopeGroup {
     case "slab-on-grade":
       return "Slab-on-grade";
     case "elevated-slab":
-      return "Elevated slabs";
+      return "Elevated Slab-on-Forms";
+    case "slab-on-deck":
+      return "Slab-on-Deck";
     case "cip-walls":
       return "CIP walls";
     case "columns":
@@ -108,7 +111,9 @@ function scopeLanguage(assembly: Assembly) {
     case "slab-on-grade":
       return `Furnish and place slab-on-grade concrete ${scopeBasis}, including placement, finishing, slab accessories carried in the estimate, sawcutting and curing where quantified, and cleanup. ${subMode}`;
     case "elevated-slab":
-      return `Provide elevated slab concrete scope ${scopeBasis}, including concrete placement coordination, reinforcing items included in the estimate, and related slab accessories where quantified. ${subMode}`;
+      return `Provide cast-in-place elevated slab-on-forms concrete scope ${scopeBasis}, including formwork/shoring items carried in the estimate, reinforcing placement, concrete placement, finishing, stripping, and cleanup. ${subMode}`;
+    case "slab-on-deck":
+      return `Provide slab-on-deck concrete placement ${scopeBasis}, including concrete placement over metal deck, reinforcement or WWF/fiber items carried in the estimate, curing and control joint items where quantified, pump/placement equipment where carried, and cleanup. ${subMode}`;
     case "cip-walls":
       return `Provide cast-in-place wall scope ${scopeBasis}, including the forming approach selected in the estimate, reinforcing placement, concrete placement, waterstop/keyway items where quantified, stripping, and cleanup. ${subMode}`;
     case "columns":

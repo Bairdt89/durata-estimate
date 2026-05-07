@@ -93,7 +93,7 @@ type AssemblyGroup = {
 const assemblyTypeOptions = [
   "slab-on-grade",
   "slab-on-deck",
-  "elevated slab",
+  "elevated slab-on-forms",
   "spread footing",
   "continuous footing",
   "pier",
@@ -187,6 +187,8 @@ const knownAssemblyTypes = new Set([
   "sod",
   "deck slab",
   "elevated slab",
+  "elevated slab-on-forms",
+  "slab on forms",
   "walls",
   "cip wall",
   "cip walls",
@@ -210,7 +212,8 @@ const sampleCsv = [
 const assemblyLabels: Record<string, string> = {
   "slab-on-grade": "Slab-on-Grade",
   "slab-on-deck": "Slab-on-Deck",
-  "elevated slab": "Elevated Slabs",
+  "elevated slab-on-forms": "Elevated Slab-on-Forms",
+  "elevated slab": "Elevated Slab-on-Forms",
   "spread footing": "Spread Footings",
   "continuous footing": "Continuous Footings",
   pier: "Piers",
@@ -782,7 +785,7 @@ function normalizeAssemblyType(value: string) {
     return "slab-on-deck";
   }
   if (normalized.includes("elevated") && normalized.includes("slab")) {
-    return "elevated slab";
+    return "elevated slab-on-forms";
   }
   if (
     normalized.includes("slab on grade") ||
@@ -850,7 +853,7 @@ function detectAssemblyType(itemName: string) {
     return "slab-on-deck";
   }
   if (normalized.includes("elevated slab")) {
-    return "elevated slab";
+    return "elevated slab-on-forms";
   }
   if (
     normalized.includes("slab on grade") ||
